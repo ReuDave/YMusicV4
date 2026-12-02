@@ -20,6 +20,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.ymusic.download.DefaultDownloadDestination
 import io.ymusic.mediastore.model.MediaStoreBucket
 import io.ymusic.settings.AppSettings
 import io.ymusic.settings.flow
@@ -74,14 +75,17 @@ private fun DownloadLocationRow(graph: AppGraph) {
  *  or is excluded (the next download re-validates and re-picks). One indexed lookup per change. */
 @Composable
 internal fun rememberDownloadLocationName(graph: AppGraph): String? {
-    val mediaStore = graph.mediaStore ?: return null
     val location by remember(graph) { graph.settings.flow(AppSettings.downloadLocation) }.collectAsStateWithLifecycle()
-    var name by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(location, mediaStore) {
-        name = if (location.isBlank()) {
-            null
-        } else {
-            mediaStore.findBucketByUri(Uri.parse(location))
+    val mediaStore = graph.mediaStore
+    // A folder path, not UI copy: the built-in destination reads the same in every locale. It only ever
+    // comes from the shell (the setting stays blank while it's in use), so this is its one source.
+    val defaultName = graph.defaultDownloadFolder?.let { DefaultDownloadDestination.DISPLAY_NAME }
+    var name by remember { mutableStateOf(defaultName) }
+    LaunchedEffect(location, mediaStore, defaultName) {
+        name = when {
+            location.isBlank() -> defaultName
+            mediaStore == null -> null
+            else -> mediaStore.findBucketByUri(Uri.parse(location))
                 ?.takeIf { !it.excluded }
                 ?.let { it.aliasName?.takeIf(String::isNotBlank) ?: it.name }
         }
@@ -134,9 +138,11 @@ private fun FolderWriteProblem.message(): StringResource = when (this) {
  * download flow checks this at start time and re-picks when it's false — no need to watch the store.
  */
 internal suspend fun hasUsableDownloadLocation(graph: AppGraph): Boolean {
-    val store = graph.mediaStore ?: return false
     val loc = graph.settings.flow(AppSettings.downloadLocation).value
-    if (loc.isBlank()) return false
+    // No picked folder: the shell's built-in Download/yt-music destination needs no picker, storage grant
+    // or Library bucket. The sentinel itself never lands in the setting, so a blank value is the whole test.
+    if (loc.isBlank()) return graph.defaultDownloadFolder != null
+    val store = graph.mediaStore ?: return false
     val bucket = store.findBucketByUri(Uri.parse(loc)) ?: return false
     return !bucket.excluded && graph.canWriteFolder(loc)
 }
@@ -150,6 +156,8 @@ internal suspend fun hasUsableDownloadLocation(graph: AppGraph): Boolean {
 internal fun DefaultDownloadLocationPrompt(graph: AppGraph) {
     val mediaStore = graph.mediaStore ?: return
     if (graph.downloads == null) return
+    // The built-in Download/yt-music destination needs no Library folder to adopt.
+    if (graph.defaultDownloadFolder != null) return
     val scope = rememberCoroutineScope()
     val location by remember(graph) { graph.settings.flow(AppSettings.downloadLocation) }.collectAsStateWithLifecycle()
 

@@ -121,6 +121,12 @@ class AppGraph(
     /** Test-writes (creates, writes, deletes) a file in a would-be download folder; null when that works. */
     val probeDownloadFolder: suspend (String) -> FolderWriteProblem? = { null },
     /**
+     * The built-in download destination the shell can publish to without a user-picked folder
+     * (`DefaultDownloadDestination.URI` on Android: the phone's `Download/yt-music`). Null where the shell
+     * has none — a download then always needs a picked folder, as on desktop and in tests.
+     */
+    val defaultDownloadFolder: String? = null,
+    /**
      * Re-scans already-added folders in place (no folder pick). [folderUri] null means every library
      * root; otherwise only that folder and its children. Null when the shell can't scan.
      */

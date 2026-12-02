@@ -20,7 +20,9 @@ import kotlinx.coroutines.flow.collect
  * uses, but pinned to the known bucket instead of orphaning the new file. Without a scanner (no ffmpeg —
  * e.g. an m4a copy on a host lacking it) we fall back to a draft built from what the download already knows.
  *
- * No-op when there's no download location (the file went to the app default dir, not a Library folder).
+ * A file in a picked folder is filed under that folder's bucket. With no picked folder it went to the
+ * shell's built-in destination (`Download/yt-music` on Android), which is no Library bucket, so it is
+ * probed as an orphan. No-op when the picked folder has left the Library — nothing to file it under.
  */
 suspend fun registerCompletedDownload(
     mediaStore: BetterMediaStore,
@@ -29,33 +31,42 @@ suspend fun registerCompletedDownload(
     task: DownloadTask,
     result: DownloadPipeline.Result,
 ) {
-    val folder = settings.downloadLocationFolder() ?: return
-    val bucket = mediaStore.findBucketByUri(Uri.parse(folder)) ?: return
     val fileUri = Uri.parse(result.uri)
+    val folder = settings.downloadLocationFolder()
+    val bucket = folder?.let { mediaStore.findBucketByUri(Uri.parse(it)) }
 
-    if (scanner != null) {
-        // Probe the file into its folder's bucket (not an orphan). If the probe finds nothing indexable
-        // it adds nothing — the hand-built fallback below only runs when there's no scanner at all.
-        scanner.scan(fileUri, intoBucket = bucket.id).collect()
+    if (bucket != null) {
+        if (scanner != null) {
+            // Probe the file into its folder's bucket (not an orphan). If the probe finds nothing indexable
+            // it adds nothing — the hand-built fallback below only runs when there's no scanner at all.
+            scanner.scan(fileUri, intoBucket = bucket.id).collect()
+            return
+        }
+        mediaStore.upsertItem(
+            bucketId = bucket.id,
+            draft = MediaItemDraft(
+                uri = fileUri,
+                title = task.title,
+                mimeType = task.format.mimeType(),
+                fileSize = result.bytes,
+                lastModified = task.updatedAt,
+                artist = task.artist,
+                durationMs = result.durationMs,
+                width = result.width,
+                height = result.height,
+                youtubeVid = task.videoId,
+                loudnessGainDb = result.loudnessGainDb,
+            ),
+        )
         return
     }
 
-    mediaStore.upsertItem(
-        bucketId = bucket.id,
-        draft = MediaItemDraft(
-            uri = fileUri,
-            title = task.title,
-            mimeType = task.format.mimeType(),
-            fileSize = result.bytes,
-            lastModified = task.updatedAt,
-            artist = task.artist,
-            durationMs = result.durationMs,
-            width = result.width,
-            height = result.height,
-            youtubeVid = task.videoId,
-            loudnessGainDb = result.loudnessGainDb,
-        ),
-    )
+    // A picked folder whose bucket has left the Library: nothing to file it under, as before.
+    if (folder != null) return
+    // No picked folder, so the file went to the built-in Download/yt-music destination: not a Library
+    // bucket, so probe it as an orphan — the Library still learns its duration and YouTube id. Without a
+    // scanner nothing is indexed.
+    if (scanner != null) scanner.scan(fileUri).collect()
 }
 
 internal fun DownloadFormat.mimeType(): String = when (this) {
