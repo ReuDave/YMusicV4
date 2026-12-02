@@ -28,8 +28,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.sentry.kotlin.multiplatform.Sentry
+import io.ymusic.download.DefaultDownloadDestination
 import io.ymusic.download.DownloadChange
-import io.ymusic.download.DownloadFolderAccessException
 import io.ymusic.dynamicengine.CacheStore
 import io.ymusic.dynamicengine.DefaultJsSourceProvider
 import io.ymusic.dynamicengine.DynamicEngineManager
@@ -704,11 +704,10 @@ class YMusicApplication : Application() {
                     androidSegmentDatabaseDriver(applicationContext, name = "download_segments.db"),
                     now = { System.currentTimeMillis() },
                 ),
-                // The user's chosen download location (SAF content:// or file://). The flow picks one before
-                // enqueue, yet queued tasks have run with none set (YMUSIC-KMP-7R).
+                // The user's chosen download location (SAF content:// or file://), else the built-in
+                // Download/yt-music default (MediaStore on API 29+, the public Downloads dir on 24–28).
                 downloadFolder = {
-                    shared.settings.downloadLocationFolder()
-                        ?: throw DownloadFolderAccessException("(none)", IllegalStateException("no download folder is set"))
+                    shared.settings.downloadLocationFolder() ?: DefaultDownloadDestination.URI
                 },
                 onCompleted = { task, result ->
                     registerCompletedDownload(shared.mediaStore, shared.settings, downloadScanner, task, result)
@@ -748,6 +747,8 @@ class YMusicApplication : Application() {
             sponsorBlockStore = SqliteSponsorBlockStore(sponsorBlockAndroidDriver(this)),
             scanLibraryFolder = { onProgress -> scanPickedFolder(shared.mediaStore, onProgress) },
             libraryFolderPicker = { pickAndRegisterFolder(shared.mediaStore) },
+            // Only reached for a saved folder: the gate answers the built-in Download/yt-music default
+            // (a sentinel, not a URI) long before this, so these grants never see it.
             canWriteFolder = { uri ->
                 val parsed = android.net.Uri.parse(uri)
                 if (parsed.scheme == ContentResolver.SCHEME_FILE) {
@@ -757,6 +758,7 @@ class YMusicApplication : Application() {
                 }
             },
             probeDownloadFolder = { uri -> probeDownloadFolder(android.net.Uri.parse(uri)) },
+            defaultDownloadFolder = DefaultDownloadDestination.URI,
             rescanLibrary = { folderUri, onProgress -> rescanKnownRoots(shared.mediaStore, folderUri, onProgress) },
             pruneUngrantedFolders = { pruneUngrantedFolders(shared.mediaStore) },
             deleteFromDisk = { item ->

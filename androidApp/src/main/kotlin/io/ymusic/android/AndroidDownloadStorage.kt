@@ -1,11 +1,17 @@
 package io.ymusic.android
 
+import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteException
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.system.Os
 import android.system.OsConstants
+import androidx.annotation.RequiresApi
+import io.ymusic.download.DefaultDownloadDestination
 import io.ymusic.download.DefaultDownloadStorage
 import io.ymusic.download.DownloadFileNames
 import io.ymusic.download.DownloadFolderAccessException
@@ -36,6 +42,11 @@ class AndroidDownloadStorage(
         fileName: String,
         destinationFolder: kmpcommon.uri.Uri,
     ): String = withContext(Dispatchers.IO) {
+        // The built-in Download/yt-music destination is no SAF tree: publish it the platform's own way
+        // (MediaStore on API 29+, the public Downloads directory below it).
+        if (DefaultDownloadDestination.isDefault(destinationFolder.toString())) {
+            return@withContext publishToDefault(scratchPath, fileName)
+        }
         val resolver = context.contentResolver
         val parent = Uri.parse(destinationFolder.toString()).let { uri ->
             // Defensive: accept a bare tree uri too, though the bucket stores a document uri.
@@ -129,6 +140,141 @@ class AndroidDownloadStorage(
             return emptySet()
         }
         return names
+    }
+
+    /**
+     * Publishes into the built-in `Download/yt-music`: MediaStore on API 29+ (no permission, the file
+     * shows up in the Files app) and the legacy public Downloads directory on API 24–28 (behind
+     * `WRITE_EXTERNAL_STORAGE`, which the manifest caps at 29).
+     */
+    private fun publishToDefault(scratchPath: String, fileName: String): String =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            publishToMediaStore(scratchPath, fileName)
+        } else {
+            publishToPublicDownloads(scratchPath, fileName)
+        }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun publishToMediaStore(scratchPath: String, fileName: String): String {
+        val resolver = context.contentResolver
+        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        // Listed once: freeName probes several candidates, and each probe would be another query.
+        val taken = mediaStoreNames(collection)
+        val name = DownloadFileNames.freeName(fileName) { it in taken }
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, mimeFor(name))
+            put(MediaStore.Downloads.RELATIVE_PATH, DefaultDownloadDestination.RELATIVE_PATH)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val child = try {
+            resolver.insert(collection, values)
+        } catch (e: Exception) {
+            throw DownloadFolderAccessException(DefaultDownloadDestination.URI, e)
+        } ?: throw DownloadFolderAccessException(
+            DefaultDownloadDestination.URI,
+            IllegalStateException("MediaStore insert returned no uri for $name"),
+        )
+        try {
+            resolver.openOutputStream(child)?.use { out ->
+                File(scratchPath).inputStream().use { it.copyTo(out) }
+            } ?: error("MediaStore openOutputStream failed for $child")
+        } catch (e: Exception) {
+            // Drop the pending row so a retry doesn't leave a truncated hidden file in the folder.
+            try {
+                resolver.delete(child, null, null)
+            } catch (cleanupError: Exception) {
+                e.addSuppressed(cleanupError)
+            }
+            throw DownloadFolderAccessException(DefaultDownloadDestination.URI, e)
+        }
+        // Every byte is written by now, so a failure from here must not delete the file (a retry would leave
+        // a second copy beside it): both steps are best effort and the download keeps its file either way.
+        syncFileDescriptor(child)
+        try {
+            resolver.update(child, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            logger?.log(Logger.Level.WARN, "could not clear IS_PENDING on $child", e)
+        }
+        return child.toString()
+    }
+
+    /** The names already taken in the MediaStore Downloads collection (for the free-name pick). */
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun mediaStoreNames(collection: Uri): Set<String> = try {
+        val names = mutableSetOf<String>()
+        context.contentResolver.query(
+            collection,
+            arrayOf(MediaStore.Downloads.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            while (cursor.moveToNext()) cursor.getString(0)?.let(names::add)
+        }
+        names
+    } catch (e: Exception) {
+        // Providers can refuse the listing (and MediaStore can overflow SQLite's variable limit); the
+        // collection then resolves a duplicate name itself.
+        logger?.log(Logger.Level.WARN, "MediaStore listing failed; leaving name clashes to it", e)
+        emptySet()
+    }
+
+    /**
+     * Flushes a just-written document to disk: the task is marked complete right after publish returns (see
+     * [DefaultDownloadStorage.publish]), so its bytes must be there. `openOutputStream` hands back a pipe
+     * wrapper on some providers, so the write stream's own descriptor isn't reliably the file — reopening it
+     * is, since fsync needs no write access. A provider that refuses both keeps the download.
+     */
+    private fun syncFileDescriptor(uri: Uri) {
+        try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+                val fd = descriptor.fileDescriptor
+                if (OsConstants.S_ISREG(Os.fstat(fd).st_mode)) {
+                    try {
+                        fd.sync()
+                    } catch (e: SyncFailedException) {
+                        // Some SD cards refuse fsync after taking every byte: keep the download.
+                        logger?.log(Logger.Level.WARN, "fsync refused while publishing a download", e)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            logger?.log(Logger.Level.WARN, "could not reopen the published download to fsync it", e)
+        }
+    }
+
+    @Suppress("DEPRECATION") // getExternalStoragePublicDirectory: deprecated in API 29, still the way below it
+    private fun publishToPublicDownloads(scratchPath: String, fileName: String): String {
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+            DefaultDownloadDestination.DIRECTORY_NAME,
+        )
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
+            throw DownloadFolderAccessException(
+                DefaultDownloadDestination.URI,
+                IllegalStateException("could not create $dir"),
+            )
+        }
+        val name = DownloadFileNames.freeName(fileName) { File(dir, it).exists() }
+        val dest = File(dir, name)
+        try {
+            // Written here rather than with File.copyTo so the bytes are fsynced before the task is marked
+            // complete; see DefaultDownloadStorage.publish.
+            FileOutputStream(dest).use { out ->
+                File(scratchPath).inputStream().use { it.copyTo(out) }
+                try {
+                    out.fd.sync()
+                } catch (e: SyncFailedException) {
+                    // Some SD cards refuse fsync after taking every byte: keep the download.
+                    logger?.log(Logger.Level.WARN, "fsync refused while publishing a download", e)
+                }
+            }
+        } catch (e: Exception) {
+            dest.delete() // a partial file must not stay there looking like a finished download
+            throw DownloadFolderAccessException(DefaultDownloadDestination.URI, e)
+        }
+        return Uri.fromFile(dest).toString()
     }
 
     private fun mimeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
