@@ -294,14 +294,23 @@ class MsePlayer internal constructor(
             delay(LOAD_TIMEOUT_MS)
             loadTimeoutJob = null
             val loadLog = log?.fork("load", mapOf("videoId" to trace.videoId))
-            val stalled = trace.describe(
-                presentedFrames = if (hostLive()) videoSurface.presentedFrames() else null,
-                runningNowMs = session?.runningSince?.elapsedNow()?.inWholeMilliseconds,
-                queuedNow = session?.queued,
-            )
-            loadLog?.log(Logger.Level.WARN, "E60051 load stalled $stalled")
+            loadLog?.log(Logger.Level.WARN, "E60051 load stalled ${describeLoad(trace)}")
         }
     }
+
+    /** A load that made it, at its first progress: the milestone breakdown a slow load is read against. */
+    private fun logLoadReached(trace: MseLoadTrace?) {
+        trace ?: return
+        val reached = describeLoad(trace)
+        log?.fork("load", mapOf("videoId" to trace.videoId))
+            ?.log(Logger.Level.INFO, "E60053 load ready $reached")
+    }
+
+    private fun describeLoad(trace: MseLoadTrace): String = trace.describe(
+        presentedFrames = if (hostLive()) videoSurface.presentedFrames() else null,
+        runningNowMs = session?.runningSince?.elapsedNow()?.inWholeMilliseconds,
+        queuedNow = session?.queued,
+    )
 
     override fun preload(source: PlayableItem.YtMedia?) {
         requireMainThread()
@@ -796,6 +805,7 @@ class MsePlayer internal constructor(
             loadingVideoId = null
             loadedVideoId = videoId
             armLoadWatchdog()
+            logLoadReached(loadTrace)
             loadTrace = null
         } else if (videoId != loadedVideoId) {
             return

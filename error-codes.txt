@@ -135,6 +135,7 @@ E60034 D MsePlayer download request (playerResponse/PO token) while the engine i
 E60050 D queue item needs the YouTube engine but none is configured (player facade)
 E60051 D MsePlayer load got no engine push for 5 s while loading (logged only; the session is kept and the engine reports its own failure)
 E60052 D PlayerImpl tryMakePlayerReady timed out waiting for readyToLoad (local engines; the YouTube engine bounds its own init)
+E60053 D MsePlayer load reached its first progress (logged; the milestone breakdown a slow load is read against)
 E60060 D "Play again" session list failed to load (commonUi PlayAgainScreen)
 E60061 D "Play again" saved queue failed to load/decode on restore (commonUi PlayAgainScreen)
 E60062 D "Play again" session failed to delete (commonUi PlayAgainScreen)

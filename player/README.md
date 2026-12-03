@@ -53,6 +53,8 @@ The cross-platform playback layer.
   - A load that gets no engine push for 5 s is only **logged** as stalled (`E60051`) and the session is
     kept — the engine reports its own load failure; a slow `/player` then costs the wait, not a new session
     (its homepage scrape + base.js + PO mint).
+  - A load that makes it logs its milestone breakdown at the first progress (`E60053`) — the stages a
+    later slow load is read against.
 
 - **Modes** — supports **both video+audio and audio-only**: audio-only (config `preferVideoQuality == "zero"`)
   disables the video renderer/decode (the music default) and `PlaybackStatus.videoSize` reports the current track's
