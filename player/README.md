@@ -50,6 +50,9 @@ The cross-platform playback layer.
 
 - **Loading** — `load` is **fire-and-forget** (non-suspend): it returns immediately and readiness/failure is observed
   via `status` (Buffering→Ready/Error, `status.error` — loading never throws).
+  - A load that gets no engine push for 5 s is only **logged** as stalled (`E60051`) and the session is
+    kept — the engine reports its own load failure; a slow `/player` then costs the wait, not a new session
+    (its homepage scrape + base.js + PO mint).
 
 - **Modes** — supports **both video+audio and audio-only**: audio-only (config `preferVideoQuality == "zero"`)
   disables the video renderer/decode (the music default) and `PlaybackStatus.videoSize` reports the current track's

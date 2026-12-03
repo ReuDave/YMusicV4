@@ -276,21 +276,30 @@ class MsePlayer internal constructor(
                 return@send
             }
         }
+        armLoadWatchdog()
+    }
+
+    /**
+     * A load that gets no engine push for [LOAD_TIMEOUT_MS] is only LOGGED as stalled: the engine
+     * reports its own load failure, and tearing the session down here throws away a session that is
+     * still working — a fresh one costs the homepage scrape, base.js and the PO mint.
+     * Every engine push for the load restarts the countdown.
+     */
+    private fun armLoadWatchdog() {
         loadTimeoutJob?.cancel()
+        loadTimeoutJob = null
+        if (released || loadingVideoId == null) return
+        val trace = loadTrace ?: return
         loadTimeoutJob = mainScope.launch {
             delay(LOAD_TIMEOUT_MS)
             loadTimeoutJob = null
-            val loadLog = log?.fork("load", mapOf("videoId" to source.videoId))
+            val loadLog = log?.fork("load", mapOf("videoId" to trace.videoId))
             val stalled = trace.describe(
                 presentedFrames = if (hostLive()) videoSurface.presentedFrames() else null,
                 runningNowMs = session?.runningSince?.elapsedNow()?.inWholeMilliseconds,
                 queuedNow = session?.queued,
             )
             loadLog?.log(Logger.Level.WARN, "E60051 load stalled $stalled")
-            tearDownSession("load timeout")
-            val timeout = TechnicalException("E60051", "load timeout ${source.videoId}")
-                .markTrail(loadLog)
-            fail(timeout, "load timeout", needReset = true)
         }
     }
 
@@ -770,8 +779,7 @@ class MsePlayer internal constructor(
         if (videoId != (loadingVideoId ?: loadedVideoId)) return
         if (videoId == loadingVideoId) {
             loadTrace?.details(hasPlayerResponse = json.stringOrNull("channelTitle") != null)
-            loadTimeoutJob?.cancel()
-            loadTimeoutJob = null
+            armLoadWatchdog()
         }
         val details = MediaDetails(videoId, json.stringOrNull("channelTitle"), json.stringOrNull("channelUrl"))
         _status.update { it.copy(details = details) }
@@ -787,8 +795,7 @@ class MsePlayer internal constructor(
             }
             loadingVideoId = null
             loadedVideoId = videoId
-            loadTimeoutJob?.cancel()
-            loadTimeoutJob = null
+            armLoadWatchdog()
             loadTrace = null
         } else if (videoId != loadedVideoId) {
             return
@@ -813,7 +820,10 @@ class MsePlayer internal constructor(
 
     private fun applyState(json: JsonObject) {
         val newState = json.stringOrNull("newState") ?: return
-        if (loadingVideoId != null) loadTrace?.state(newState)
+        if (loadingVideoId != null) {
+            loadTrace?.state(newState)
+            armLoadWatchdog()
+        }
         val playWhenReady = json.boolOrNull("playWhenReady") ?: false
         val live = json.boolOrNull("live") ?: false
         val state = when (newState) {
