@@ -1,8 +1,6 @@
 package io.ymusic.ui
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -266,22 +264,6 @@ internal fun formatMillis(ms: Long): String {
     } else {
         "$m:${s.toString().padStart(2, '0')}"
     }
-}
-
-/** True when the portrait title/seek/transport block (list item 0) has left the viewport. */
-private fun inlineControlsOffscreen(listState: LazyListState): Boolean {
-    val visible = listState.layoutInfo.visibleItemsInfo
-    if (visible.isEmpty()) return false
-    if (listState.firstVisibleItemIndex >= 1) return true
-    val item0 = visible.find { it.index == 0 }
-    return item0 == null || item0.offset + item0.size <= 0
-}
-
-/** True when list item 0 is taller than the list itself: in a window this short the inline transport never shows whole. */
-private fun inlineControlsClipped(listState: LazyListState): Boolean {
-    val layoutInfo = listState.layoutInfo
-    val item0 = layoutInfo.visibleItemsInfo.find { it.index == 0 } ?: return false
-    return item0.size > layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset
 }
 
 /**
@@ -701,7 +683,6 @@ private fun VideoOnlyNowPlaying(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PortraitNowPlaying(
     graph: AppGraph,
@@ -716,27 +697,14 @@ private fun PortraitNowPlaying(
     val queue by player.queue.collectAsStateWithLifecycle()
     val current = queue.currentItem
 
-    // Everything under the video scrolls as one list; once the meta/seek/transport block (item 0)
-    // scrolls away, those controls re-appear overlaid on the video and the queue header pins.
+    // Split player (the 2026 YouTube Music layout): a fixed player pane — title, artist, seek bar,
+    // transport — with the Up Next queue scrolling in its own list underneath it. Nothing scrolls the
+    // transport away, so the video overlay stays disarmed here: it would only be a second copy of it.
+    SideEffect { VideoOverlayNative.armed = false }
     val listState = rememberLazyListState()
-    val controlsOnVideo by remember {
-        derivedStateOf { inlineControlsOffscreen(listState) }
-    }
-    // Do not onDispose armed=false here: Compose disposes Portrait after Landscape
-    // has set armed=true, which left clicks ignored (poke requires armed).
-    LaunchedEffect(listState) {
-        snapshotFlow { inlineControlsOffscreen(listState) || inlineControlsClipped(listState) }.collect { off ->
-            val becameArmed = off && !VideoOverlayNative.armed
-            VideoOverlayNative.armed = off
-            // Only when item 0 first leaves the viewport — not on later queue scrolls.
-            if (becameArmed) VideoOverlayNative.show()
-        }
-    }
-    // Queue rows sit after the controls item and the sticky header in this list.
-    val dragState = rememberReorderDragState(listState, indexOffset = 2) { from, to -> player.move(from, to) }
-    val locateCurrent = rememberLocateCurrent(listState, queue.currentIndex, indexOffset = 2)
-    // Opens on item 0 (video, title, seek bar, transport): the queue shares this list, so jumping to the
-    // playing row would scroll the controls away.
+    // Queue rows are all this list holds now, so indices are queue indices.
+    val dragState = rememberReorderDragState(listState, indexOffset = 0) { from, to -> player.move(from, to) }
+    val locateCurrent = rememberLocateCurrent(listState, queue.currentIndex, indexOffset = 0)
 
     Column(
         Modifier.fillMaxSize()
@@ -760,35 +728,57 @@ private fun PortraitNowPlaying(
                 settings = graph.settings,
             )
             VideoOverlayHost(Modifier.fillMaxSize()) {
-                // Stay composed: remounting after scroll-up missed the next scroll-down
-                // (chrome window kept a stale content lambda).
+                // No transport overlay here: the player pane below carries it, always visible.
                 BufferingIndicator(status)
-                AutoHidingOverlay {
-                    VideoOverlayControls(
-                        coordinator, status, { progress }, current,
-                        onToggleFullscreen = onFullscreen,
-                    )
-                }
                 status.error?.let { PlaybackErrorText(graph, it, VideoOverlayNative.showing) }
-                val overlayOn = VideoOverlayNative.showing
-                PlayerCaptionOverlay(graph, player, overlayVisible = overlayOn)
-                if (!overlayOn) {
-                    Row(
-                        Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        CaptionToggle(player, graph.settings, offTint = Color(0xFFDCDCDC))
-                        ActionIcon(
-                            Icons.Default.Fullscreen,
-                            stringResource(Res.string.cd_fullscreen),
-                            tint = Color(0xFFDCDCDC),
-                            onClick = onFullscreen,
-                        )
-                    }
+                PlayerCaptionOverlay(graph, player, overlayVisible = VideoOverlayNative.showing)
+                Row(
+                    Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    CaptionToggle(player, graph.settings, offTint = Color(0xFFDCDCDC))
+                    ActionIcon(
+                        Icons.Default.Fullscreen,
+                        stringResource(Res.string.cd_fullscreen),
+                        tint = Color(0xFFDCDCDC),
+                        onClick = onFullscreen,
+                    )
                 }
             }
         }
 
+        // The fixed player pane: it never scrolls, so the transport and the artist stay in reach.
+        Column(
+            Modifier.fillMaxWidth().background(DesignColors.Surface),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    current?.displayTitle.orEmpty(),
+                    style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = DesignColors.InkStrong),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
+                // The artist carries the accent: it is a link to the channel, not a caption.
+                ArtistLine(
+                    current,
+                    status,
+                    TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = DesignColors.Accent),
+                    Modifier.padding(top = 6.dp),
+                )
+            }
+            SeekBar(player, progress)
+            TransportRow(coordinator, status.showsPause())
+        }
+
+        // The Up Next pane: its own list, so the queue scrolls without moving the player above.
+        HorizontalDivider(color = DesignColors.Divider)
+        QueueHeader(coordinator, queue.currentIndex, queue.displayTotal, queue.shuffle, queue.loopMode, locateCurrent)
+        HorizontalDivider(color = DesignColors.Divider)
         val queueMoreFocus = remember { LoadMoreFocus() }
         QueueMoreSettle(queueMoreFocus, queue)
         LazyColumn(
@@ -796,48 +786,6 @@ private fun PortraitNowPlaying(
             modifier = Modifier.weight(1f).background(DesignColors.Surface).itemList(),
             overscrollEffect = null,
         ) {
-            item {
-                Column(Modifier.fillMaxWidth()) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            current?.displayTitle.orEmpty(),
-                            style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = DesignColors.InkStrong),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center,
-                        )
-                        ArtistLine(
-                            current,
-                            status,
-                            TextStyle(fontSize = 13.sp, color = DesignColors.InkSecondary),
-                            Modifier.padding(top = 5.dp),
-                        )
-                    }
-                    SeekBar(player, progress)
-                    TransportRow(coordinator, status.showsPause())
-                }
-            }
-            stickyHeader {
-                // Pinned (= item 0 scrolled away, the same condition that overlays the controls):
-                // the header lifts off the scrolling queue with a shadow and an elevated fill.
-                val pinned = controlsOnVideo
-                val headerShadow by animateDpAsState(if (pinned) 4.dp else 0.dp)
-                val headerColor by animateColorAsState(
-                    if (pinned) DesignColors.SurfaceElevated else DesignColors.Surface,
-                )
-                Column(
-                    Modifier.fillMaxWidth().then(
-                        if (pinned) Modifier.shadow(headerShadow).background(headerColor)
-                        else Modifier,
-                    ),
-                ) {
-                    QueueHeader(coordinator, queue.currentIndex, queue.displayTotal, queue.shuffle, queue.loopMode, locateCurrent)
-                    HorizontalDivider(color = DesignColors.Divider)
-                }
-            }
             itemsIndexed(queue.items) { index, item ->
                 val current = index == queue.currentIndex
                 QueueRow(coordinator, index, item, current = current, dragState, modifier = queueMoreFocus.item(index))
