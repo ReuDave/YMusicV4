@@ -219,7 +219,7 @@ class DownloadPipeline(
         withContext(NonCancellable) {
             val scratch = storage.scratch(task.id, ready.scratchName)
             val bytes = scratch.length()
-            val uri = storage.publish(scratch, "${baseName(task)}.${task.format.fileExtension}", destinationFolder)
+            val uri = storage.publish(scratch, "${baseName(task)}.${task.format.fileExtension}", destinationFolder, task.folder)
             storage.deleteScratch(task.id)
             Result(uri, bytes, ready.durationMs, ready.width, ready.height, ready.loudnessGainDb)
         }

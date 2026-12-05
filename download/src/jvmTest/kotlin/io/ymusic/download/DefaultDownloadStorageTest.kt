@@ -53,7 +53,7 @@ class DefaultDownloadStorageTest {
         // A subclass that "publishes" to content:// by recording the call.
         var seen: String? = null
         val ok = object : DefaultDownloadStorage(fs, scratchDir) {
-            override suspend fun publishToUri(scratchPath: String, fileName: String, destinationFolder: Uri): String {
+            override suspend fun publishToUri(scratchPath: String, fileName: String, destinationFolder: Uri, folder: String?): String {
                 seen = "$destinationFolder/$fileName"
                 return "content://out/$fileName"
             }
@@ -63,7 +63,7 @@ class DefaultDownloadStorageTest {
 
         // A subclass whose publish throws is surfaced as a coded error, not a bare exception.
         val boom = object : DefaultDownloadStorage(fs, scratchDir) {
-            override suspend fun publishToUri(scratchPath: String, fileName: String, destinationFolder: Uri): String =
+            override suspend fun publishToUri(scratchPath: String, fileName: String, destinationFolder: Uri, folder: String?): String =
                 throw RuntimeException("SAF said no")
         }
         val e = assertFailsWith<TechnicalException> {

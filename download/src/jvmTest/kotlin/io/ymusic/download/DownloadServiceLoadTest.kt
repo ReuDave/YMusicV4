@@ -16,7 +16,7 @@ class DownloadServiceLoadTest {
     private object ThrowingStorage : DownloadStorage {
         override fun scratch(taskId: String, name: String): DownloadScratch = throw UnsupportedOperationException()
         override fun deleteScratch(taskId: String) = Unit
-        override suspend fun publish(scratch: DownloadScratch, fileName: String, destinationFolder: String): String = throw UnsupportedOperationException()
+        override suspend fun publish(scratch: DownloadScratch, fileName: String, destinationFolder: String, folder: String?): String = throw UnsupportedOperationException()
     }
 
     private fun task(id: String, state: DownloadState) = DownloadTask(

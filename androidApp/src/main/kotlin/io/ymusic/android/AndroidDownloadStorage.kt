@@ -41,11 +41,12 @@ class AndroidDownloadStorage(
         scratchPath: String,
         fileName: String,
         destinationFolder: kmpcommon.uri.Uri,
+        folder: String?,
     ): String = withContext(Dispatchers.IO) {
         // The built-in Download/yt-music destination is no SAF tree: publish it the platform's own way
         // (MediaStore on API 29+, the public Downloads directory below it).
         if (DefaultDownloadDestination.isDefault(destinationFolder.toString())) {
-            return@withContext publishToDefault(scratchPath, fileName)
+            return@withContext publishToDefault(scratchPath, fileName, folder)
         }
         val resolver = context.contentResolver
         val parent = Uri.parse(destinationFolder.toString()).let { uri ->
@@ -55,7 +56,7 @@ class AndroidDownloadStorage(
         }
         // SAF would rename a clash itself ("name (1).ext"); pick the app-wide "name_1.ext" instead.
         val child = try {
-            createFreeDocument(parent, fileName)
+            createFreeDocument(folderDirectory(parent, folder), fileName)
         } catch (e: SecurityException) {
             // The tree's persisted grant is gone or read-only: only re-picking the folder restores it.
             throw DownloadFolderAccessException(destinationFolder.toString(), e)
@@ -108,6 +109,46 @@ class AndroidDownloadStorage(
     }
 
     /**
+     * The child directory [folder] of [parent], created when it is missing; [parent] itself when [folder] is
+     * null or sanitizes to nothing. SAF stores folders as documents, so this is the same call that makes a
+     * playlist's own folder the first time one of its downloads lands.
+     */
+    private fun folderDirectory(parent: Uri, folder: String?): Uri {
+        val name = folder?.let { DownloadFileNames.finalize(it) }.orEmpty()
+        if (name.isEmpty()) return parent
+        existingDirectory(parent, name)?.let { return it }
+        return DocumentsContract.createDocument(
+            context.contentResolver,
+            parent,
+            DocumentsContract.Document.MIME_TYPE_DIR,
+            name,
+        ) ?: parent
+    }
+
+    /** The [name] subdirectory of [parent], when the provider lists it. */
+    private fun existingDirectory(parent: Uri, name: String): Uri? {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(parent, DocumentsContract.getDocumentId(parent))
+        val projection = arrayOf(
+            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+        )
+        try {
+            context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    if (cursor.getString(1) == name && cursor.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        return DocumentsContract.buildDocumentUriUsingTree(parent, cursor.getString(0))
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // Unlistable: the createDocument below either reaches the existing folder anyway or makes one.
+            logger?.log(Logger.Level.WARN, "provider can't list '$name'; creating it blind", e)
+        }
+        return null
+    }
+
+    /**
      * Android 10's Downloads provider answers "Invalid file path" for a name that is taken on disk but
      * missing from its listing (a file it never indexed): such names are skipped, a few at most.
      */
@@ -147,24 +188,32 @@ class AndroidDownloadStorage(
      * shows up in the Files app) and the legacy public Downloads directory on API 24–28 (behind
      * `WRITE_EXTERNAL_STORAGE`, which the manifest caps at 29).
      */
-    private fun publishToDefault(scratchPath: String, fileName: String): String =
+    private fun publishToDefault(scratchPath: String, fileName: String, folder: String?): String =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            publishToMediaStore(scratchPath, fileName)
+            publishToMediaStore(scratchPath, fileName, folder)
         } else {
-            publishToPublicDownloads(scratchPath, fileName)
+            publishToPublicDownloads(scratchPath, fileName, folder)
         }
 
+    /** MediaStore's `RELATIVE_PATH` for [folder] inside the built-in `Download/yt-music` destination. */
+    private fun relativePathFor(folder: String?): String {
+        val name = folder?.let { DownloadFileNames.finalize(it) }.orEmpty()
+        return if (name.isEmpty()) DefaultDownloadDestination.RELATIVE_PATH else DefaultDownloadDestination.RELATIVE_PATH + name + "/"
+    }
+
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun publishToMediaStore(scratchPath: String, fileName: String): String {
+    private fun publishToMediaStore(scratchPath: String, fileName: String, folder: String?): String {
         val resolver = context.contentResolver
         val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        // Listed once: freeName probes several candidates, and each probe would be another query.
-        val taken = mediaStoreNames(collection)
+        val relativePath = relativePathFor(folder)
+        // Listed once: freeName probes several candidates, and each probe would be another query. Only this
+        // folder's names count, so two playlists can each hold a file of the same name.
+        val taken = mediaStoreNames(collection, relativePath)
         val name = DownloadFileNames.freeName(fileName) { it in taken }
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, name)
             put(MediaStore.Downloads.MIME_TYPE, mimeFor(name))
-            put(MediaStore.Downloads.RELATIVE_PATH, DefaultDownloadDestination.RELATIVE_PATH)
+            put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val child = try {
@@ -199,15 +248,15 @@ class AndroidDownloadStorage(
         return child.toString()
     }
 
-    /** The names already taken in the MediaStore Downloads collection (for the free-name pick). */
+    /** The names already taken in [collection]'s [relativePath] folder (for the free-name pick). */
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun mediaStoreNames(collection: Uri): Set<String> = try {
+    private fun mediaStoreNames(collection: Uri, relativePath: String): Set<String> = try {
         val names = mutableSetOf<String>()
         context.contentResolver.query(
             collection,
             arrayOf(MediaStore.Downloads.DISPLAY_NAME),
-            null,
-            null,
+            "${MediaStore.Downloads.RELATIVE_PATH} = ?",
+            arrayOf(relativePath),
             null,
         )?.use { cursor ->
             while (cursor.moveToNext()) cursor.getString(0)?.let(names::add)
@@ -245,11 +294,13 @@ class AndroidDownloadStorage(
     }
 
     @Suppress("DEPRECATION") // getExternalStoragePublicDirectory: deprecated in API 29, still the way below it
-    private fun publishToPublicDownloads(scratchPath: String, fileName: String): String {
-        val dir = File(
+    private fun publishToPublicDownloads(scratchPath: String, fileName: String, folder: String?): String {
+        val root = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
             DefaultDownloadDestination.DIRECTORY_NAME,
         )
+        val folderName = folder?.let { DownloadFileNames.finalize(it) }.orEmpty()
+        val dir = if (folderName.isEmpty()) root else File(root, folderName)
         if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
             throw DownloadFolderAccessException(
                 DefaultDownloadDestination.URI,

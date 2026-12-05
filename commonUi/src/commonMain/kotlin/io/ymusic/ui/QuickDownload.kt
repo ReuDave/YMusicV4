@@ -47,7 +47,7 @@ data class QuickDownloadPreset(
     val captionLanguage: String?,
     val audioQuality: AudioQuality = AudioQuality.BEST,
 ) {
-    fun request(video: YtFeedItem, fileNamePrefix: String = ""): DownloadRequest = DownloadRequest(
+    fun request(video: YtFeedItem, fileNamePrefix: String = "", folder: String? = null): DownloadRequest = DownloadRequest(
         videoId = video.id,
         title = video.title,
         artist = null,
@@ -59,6 +59,7 @@ data class QuickDownloadPreset(
         audioLanguage = audioLanguage,
         captionLanguage = captionLanguage,
         audioQuality = audioQuality,
+        folder = folder,
     )
 
     /** This preset saving as [format] instead (null: unchanged); the height belongs to the old format, so a switch drops it. */

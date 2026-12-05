@@ -35,6 +35,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,12 +94,16 @@ import org.jetbrains.compose.resources.stringResource
  * A playlist download page's retained state. It shares the playlist page's [pager], so the videos
  * already loaded there are listed at once and "Load more" extends both. [preset] holds the picks every
  * checked video is downloaded with — languages, not tracks, resolved per video like Quick download.
- * Every video, including those Load more adds, starts unchecked.
+ * The first page's videos all start checked — the page is "download this playlist" — while those Load more
+ * adds start unchecked. Every file lands in the download location's folder named after [title].
  */
 @Stable
 class PlaylistDownloadSession(val title: String, val pager: Pager, initialPreset: QuickDownloadPreset) {
     var preset by mutableStateOf(initialPreset)
     var checked by mutableStateOf<Set<String>>(emptySet())
+
+    /** True once the first page filled [checked]: the page opens with the whole playlist picked. */
+    var seeded by mutableStateOf(false)
 
     /** File names start with the video's playlist position: "1. ", "2. ", … */
     var indexPrefix by mutableStateOf(false)
@@ -113,6 +118,14 @@ fun PlaylistDownloadScreen(graph: AppGraph, session: PlaylistDownloadSession, on
     val state by session.pager.state.collectAsStateWithLifecycle()
     val ready = state as? Pager.State.Ready
     val videos = ready?.sections.orEmpty().flatMap { it.items }.filter { it.kind == YtFeedItem.KIND_VIDEO }.distinctBy { it.id }
+    // Everything the first page holds starts picked, so the button is the whole playlist's download at once;
+    // a video Load more adds later still starts unchecked.
+    LaunchedEffect(ready) {
+        if (ready != null && !session.seeded) {
+            session.seeded = true
+            session.checked = videos.filter { !it.live }.map { it.id }.toSet()
+        }
+    }
     val offline = LocalAvailableOffline.current
     val languages = rememberYtLanguages(graph)
     val scope = rememberCoroutineScope()
@@ -128,7 +141,7 @@ fun PlaylistDownloadScreen(graph: AppGraph, session: PlaylistDownloadSession, on
             val positions = videos.withIndex().associate { (index, video) -> video.id to index + 1 }
             picked.forEach { video ->
                 val prefix = if (session.indexPrefix) positions[video.id]?.let { "$it. " }.orEmpty() else ""
-                downloads.enqueue(preset.request(video, prefix))
+                downloads.enqueue(preset.request(video, prefix, session.title))
             }
             val target = session.targetPlaylist
             val store = graph.mediaStore
