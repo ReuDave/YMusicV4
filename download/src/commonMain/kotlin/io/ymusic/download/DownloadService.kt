@@ -150,6 +150,7 @@ class DownloadService(
             audioLanguage = request.audioLanguage,
             captionLanguage = request.captionLanguage,
             audioQuality = request.audioQuality,
+            folder = request.folder,
             state = DownloadState.QUEUED,
             downloadedBytes = 0,
             totalBytes = 0,

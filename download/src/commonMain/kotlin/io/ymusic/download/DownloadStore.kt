@@ -71,6 +71,7 @@ class DownloadStore(driver: SqlDriver, logger: Logger? = null) {
             video_itag = task.videoStream?.itag?.toLong(),
             video_lmt = task.videoStream?.lmt,
             loudness_gain_db = task.loudnessGainDb,
+            folder = task.folder,
         )
     }
 
@@ -127,6 +128,7 @@ class DownloadStore(driver: SqlDriver, logger: Logger? = null) {
         video_itag: Long?,
         video_lmt: Long?,
         loudness_gain_db: Double?,
+        folder: String?,
     ) = DownloadTask(
         id = id,
         videoId = video_id,
@@ -156,6 +158,7 @@ class DownloadStore(driver: SqlDriver, logger: Logger? = null) {
         audioStream = streamId(audio_itag, audio_lmt),
         videoStream = streamId(video_itag, video_lmt),
         loudnessGainDb = loudness_gain_db,
+        folder = folder,
     )
 
     private fun streamId(itag: Long?, lmt: Long?): StreamId? =

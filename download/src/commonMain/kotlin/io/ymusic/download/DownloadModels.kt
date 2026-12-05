@@ -98,6 +98,10 @@ class DownloadRequest(
     val captionLanguage: String? = null,
     /** Audio-only outputs: the stream tier for Opus/M4A, the encoding for MP3. */
     val audioQuality: AudioQuality = AudioQuality.BEST,
+    /** A subfolder of the download location the finished file goes into — a playlist download names it
+     *  after the playlist, so the whole playlist lands in one folder of its own. Null = the location
+     *  itself. */
+    val folder: String? = null,
 )
 
 /** One exact stream of a video: [lmt] changes when YouTube re-encodes an [itag]. */
@@ -143,6 +147,9 @@ class DownloadTask(
     /** The streams the scratches hold, kept across runs: their bytes can only continue those streams. */
     val audioStream: StreamId? = null,
     val videoStream: StreamId? = null,
+    /** The download location's subfolder the file goes into (a playlist's name); null = the location
+     *  itself. Kept on the row so a paused or failed run still publishes into the same folder. */
+    val folder: String? = null,
     /** dB from the file's measured loudness to its target; null until completed, or when unmeasured. */
     val loudnessGainDb: Double? = null,
 ) {
@@ -163,6 +170,7 @@ class DownloadTask(
         id, videoId, title, artist, thumbnailUrl, format, requestedHeight,
         state, downloadedBytes, totalBytes, fileUri, errorMessage, createdAt, updatedAt,
         fileName, audioTrackId, captions, audioLanguage, captionLanguage, errorCode, audioQuality, audioStream, videoStream,
+        folder,
     )
 }
 

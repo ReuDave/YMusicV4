@@ -32,8 +32,12 @@ interface DownloadStorage {
      * uri. [destinationFolder] is the user's chosen download-location folder uri — always concrete (the UX
      * requires picking one before a download runs). A `file://` folder is handled directly; other schemes
      * (e.g. Android SAF `content://`) are up to the platform storage subclass.
+     *
+     * [folder] is a subfolder of [destinationFolder] to put the file in — a playlist download names it after
+     * the playlist; the implementation creates it when missing and drops back to [destinationFolder] when it
+     * is null or sanitizes to nothing.
      */
-    suspend fun publish(scratch: DownloadScratch, fileName: String, destinationFolder: String): String
+    suspend fun publish(scratch: DownloadScratch, fileName: String, destinationFolder: String, folder: String? = null): String
 }
 
 /** A local scratch file: a [DownloadFile] to stream into, plus the local [path] ffmpeg reads/writes and a

@@ -42,11 +42,11 @@ open class DefaultDownloadStorage(
     override fun scratchTaskIds(): List<String> =
         fileSystem.listOrNull(scratchDir).orEmpty().map { it.name }
 
-    final override suspend fun publish(scratch: DownloadScratch, fileName: String, destinationFolder: String): String {
-        val folder = Uri.parse(destinationFolder)
-        if (folder.scheme != "file") {
+    final override suspend fun publish(scratch: DownloadScratch, fileName: String, destinationFolder: String, folder: String?): String {
+        val destination = Uri.parse(destinationFolder)
+        if (destination.scheme != "file") {
             val uri = try {
-                publishToUri(scratch.path, fileName, folder)
+                publishToUri(scratch.path, fileName, destination, folder)
             } catch (e: Exception) {
                 if (e is CodedError || e is CancellationException) throw e
                 throw TechnicalException("E70032", "could not publish $fileName into $destinationFolder", cause = e)
@@ -54,7 +54,9 @@ open class DefaultDownloadStorage(
             scratch.delete()
             return uri
         }
-        val dir = folder.filePath().toPath()
+        // A playlist download's own folder under the destination: skipped when the name sanitizes to nothing.
+        val base = destination.filePath().toPath()
+        val dir = folder?.let { DownloadFileNames.finalize(it) }?.takeIf { it.isNotEmpty() }?.let { base / it } ?: base
         val src = scratch.path.toPath()
         var dest = dir / fileName
         try {
@@ -99,10 +101,10 @@ open class DefaultDownloadStorage(
 
     /**
      * Publish [scratchPath]'s finished bytes into a non-`file://` [destinationFolder] as [fileName] and
-     * return the created file's uri. The base implementation rejects any such scheme; a platform subclass
-     * that can reach the folder (Android SAF `content://`) overrides this.
+     * return the created file's uri, inside [folder] when one is given. The base implementation rejects any
+     * such scheme; a platform subclass that can reach the folder (Android SAF `content://`) overrides this.
      */
-    protected open suspend fun publishToUri(scratchPath: String, fileName: String, destinationFolder: Uri): String =
+    protected open suspend fun publishToUri(scratchPath: String, fileName: String, destinationFolder: Uri, folder: String?): String =
         throw TechnicalException(
             "E70031",
             "destination scheme '${destinationFolder.scheme}' unsupported by ${this::class.simpleName}",
