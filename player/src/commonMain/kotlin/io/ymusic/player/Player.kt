@@ -200,7 +200,7 @@ interface Player {
 
     /**
      * Eagerly create + warm the YouTube engine so the first video play skips construction cost.
-     * [createPlayer] already does this ~3s after construction on every platform. Safe to call
+     * [createPlayer] already does this at construction on every platform. Safe to call
      * again (downloads). No-op if the engine already exists or none is configured.
      */
     fun prepareYoutubeEngine()
