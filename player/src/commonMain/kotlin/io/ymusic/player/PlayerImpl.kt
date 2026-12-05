@@ -351,10 +351,7 @@ internal class PlayerImpl(
         if (next != null) {
             lastChange = QueueChange.User
             publishQueue(refreshNext = false)
-            // A transport skip is a play command: the next track starts even when the one before it was
-            // paused, instead of leaving the user on a paused row they never asked to have selected.
-            setPlayWhenReadyIntent(true)
-            loadCurrent(0L)
+            transportStart()
         }
     }
 
@@ -362,16 +359,32 @@ internal class PlayerImpl(
         if (released) return
         val introEnd = skipRestartMs()
         if (progress.value.positionMs > SMART_PREV_THRESHOLD_MS + introEnd) {
-            seekTo(introEnd)
+            transportStart(introEnd)
             return
         }
         val prev = controller.previous()
         if (prev != null) {
             lastChange = QueueChange.User
             publishQueue(refreshNext = false)
+            transportStart()
+        } else {
+            transportStart(0L)
+        }
+    }
+
+    /**
+     * A transport button is a play command: the track it selects or restarts starts playing, even when
+     * the one it leaves was paused. The intent goes first, so a load carries it into the engine; a seek
+     * does not resume on its own, so that branch sends the start after it. Next, previous and the
+     * restart-in-place all go through here, so they cannot drift apart.
+     */
+    private fun transportStart(seekMs: Long? = null) {
+        setPlayWhenReadyIntent(true)
+        if (seekMs == null) {
             loadCurrent(0L)
         } else {
-            seekTo(0L)
+            seekTo(seekMs)
+            play()
         }
     }
 
