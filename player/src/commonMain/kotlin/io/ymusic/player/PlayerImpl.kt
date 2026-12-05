@@ -351,6 +351,9 @@ internal class PlayerImpl(
         if (next != null) {
             lastChange = QueueChange.User
             publishQueue(refreshNext = false)
+            // A transport skip is a play command: the next track starts even when the one before it was
+            // paused, instead of leaving the user on a paused row they never asked to have selected.
+            setPlayWhenReadyIntent(true)
             loadCurrent(0L)
         }
     }
