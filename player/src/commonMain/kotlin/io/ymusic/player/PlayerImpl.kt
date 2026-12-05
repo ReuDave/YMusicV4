@@ -59,6 +59,12 @@ internal class PlayerImpl(
     private var sleepJob: Job? = null
     private var prepareJob: Job? = null
 
+    /** The item [loadOn] already handed to [loadedEngine]: a play() that lands inside that load's
+     *  Idle gap starts it instead of chasing it with a second loadVideoById. */
+    private var loadedFor: PlayableItem? = null
+    private var loadedEngine: MediaEngine<*>? = null
+    private var startJob: Job? = null
+
     /** The bound engine missed the prepare deadline: its not-yet-loaded states (Uninitialized,
      *  Idle) must not replace the published E60052 until it plays, fails, or the user moves on. */
     private var holdPrepareTimeout = false
@@ -260,9 +266,38 @@ internal class PlayerImpl(
             is PlaybackState.Error -> if (state.error.canRetry && controller.state.currentItem != null) {
                 loadCurrent(_progress.value.positionMs)
             }
-            PlaybackState.Idle, is PlaybackState.Uninitialized -> if (controller.state.currentItem != null) {
+            // Idle is also the gap between a load's bytes landing and its first media: the item is
+            // already cued there, so starting it must not pay a second loadVideoById.
+            PlaybackState.Idle -> {
+                val item = controller.state.currentItem
+                val engine = _currentEngine.value
+                if (item != null && engine != null && engine === loadedEngine && item === loadedFor) {
+                    startLoaded(engine, item)
+                } else if (item != null) {
+                    loadCurrent(_progress.value.positionMs)
+                }
+            }
+            is PlaybackState.Uninitialized -> if (controller.state.currentItem != null) {
                 loadCurrent(_progress.value.positionMs)
             }
+        }
+    }
+
+    /**
+     * Start the load already handed to [engine] for [item]. A second load here cost another `/player`
+     * round trip plus a MediaSource rebuild, and left ~0.8 s of silence; an engine that never leaves
+     * the gap (nothing was really cued) still gets the old load path, once.
+     */
+    private fun startLoaded(engine: MediaEngine<*>, item: PlayableItem) {
+        engine.play()
+        startJob?.cancel()
+        startJob = scope.launch {
+            val started = withTimeoutOrNull(PLAY_START_RECOVERY_MS) {
+                engine.status.first { !it.state.notYetLoaded() }
+            }
+            if (started != null || released || !playWhenReadyIntent) return@launch
+            if (_currentEngine.value !== engine || controller.state.currentItem !== item) return@launch
+            loadCurrent(_progress.value.positionMs)
         }
     }
 
@@ -756,6 +791,9 @@ internal class PlayerImpl(
 
     private fun loadOn(engine: MediaEngine<*>, item: PlayableItem, startPositionMs: Long) {
         loudnessScale = item.loudnessScale
+        loadedEngine = engine
+        loadedFor = item
+        startJob?.cancel()
         when (item) {
             is PlayableItem.LocalMedia ->
                 (engine as LocalPlayer).load(item, startPositionMs, playWhenReadyIntent, engineConfig)
@@ -891,7 +929,10 @@ internal class PlayerImpl(
 
     private fun stopActive() {
         prepareJob?.cancel()
+        startJob?.cancel()
         holdPrepareTimeout = false
+        loadedEngine = null
+        loadedFor = null
         val engine = _currentEngine.value
         if (engine != null) {
             engine.stop()
@@ -1009,6 +1050,10 @@ internal class PlayerImpl(
          *  `/player` round-trip and SABR manifest then finish long before the track does, so the next one
          *  starts on the buffered edge instead of opening a session. */
         const val PRELOAD_LEAD_MS = 30_000L
+
+        /** How long a start on an already-cued item may stay in the engine's not-yet-loaded gap
+         *  before it falls back to the load path. */
+        const val PLAY_START_RECOVERY_MS = 1_200L
 
         /** UniPlayer `tryMakePlayerReady` timeout, for the engines that do not bound their own init. */
         const val PREPARE_TIMEOUT_MS = 10_000L
