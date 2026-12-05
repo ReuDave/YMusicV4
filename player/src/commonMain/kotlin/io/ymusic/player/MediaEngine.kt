@@ -143,6 +143,13 @@ interface MediaEngine<in S : PlayableItem> {
 
     fun play()
 
+    /**
+     * A load is queued or has landed and nothing cleared it, so [play] can start that cue as it is.
+     * False by default: an engine with one in-place source has nothing cued to start.
+     */
+    val hasCuedMedia: Boolean
+        get() = false
+
     fun pause()
 
     /** Clamped to `0..duration`. Safe before/after the end. */

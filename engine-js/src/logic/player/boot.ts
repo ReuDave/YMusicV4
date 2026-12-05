@@ -696,10 +696,6 @@ function asFirstMint<T>(fn: () => Promise<T>): Promise<T> {
 
 class Player {
   private player: YtApp | null = null;
-  /** The quality pair already pinned on [pinnedPlayer]: a load re-applies it only on a change. */
-  private pinnedQuality: string | null = null;
-  private pinnedAudioOnly = false;
-  private pinnedPlayer: unknown = null;
   private speed = 1;
   private tempo = 1;
   private pitch = 1;
@@ -940,12 +936,6 @@ class Player {
     return typeof minted === "string" ? minted : u8ToB64url(asU8(minted));
   }
 
-  /** The same pair on the same movie_player object: base.js keeps the range and the audio-only rest
-   *  flag across loadVideoById, so re-pinning them rebuilds the MediaSource for nothing. */
-  private sameQualityPinned(q: string, audioOnly: boolean): boolean {
-    return this.pinnedQuality === q && this.pinnedAudioOnly === !!audioOnly && this.pinnedPlayer === moviePlayer();
-  }
-
   /** Quality token + audio-only flag, applied together. Audio-only rests C; live audio-only pins tiny. */
   setQuality(quality: string, audioOnly: boolean): void {
     /* tiny (144p) is reserved for the fake-144p SABR inject; it is not a playable rung. */
@@ -955,9 +945,6 @@ class Player {
     if (!player) throw new JsEngineErrorImpl("setQuality: no movie_player", "E20085");
     setYmQuality(q);
     setAudioOnly(!!audioOnly);
-    this.pinnedQuality = q;
-    this.pinnedAudioOnly = !!audioOnly;
-    this.pinnedPlayer = player;
     if (audioOnly) {
       /* Live: real tiny + rest decoder. VOD: fake 144p via SABR under the user's own range — base.js
          rebuilds the MediaSource when the range changes, so leaving audio-only must find it as it was. */
@@ -1022,8 +1009,7 @@ class Player {
     this.ensureCreated(out);
     /* Chrome /player uses watch URL as originalUrl / currentUrl / graftUrl. */
     setLocation(ORIGIN + "/watch?v=" + videoId, "/watch", "?v=" + videoId);
-    /* A video loaded at the range it already has must not pay a MediaSource rebuild: pin only on a change. */
-    if (!this.sameQualityPinned(q || "auto", ao)) this.setQuality(q || "auto", ao);
+    this.setQuality(q || "auto", ao);
     this.setSpeedPitch(options.speed, options.pitch);
     try {
       this.loadById(videoId, options.startSeconds > 0 ? options.startSeconds : 0);
