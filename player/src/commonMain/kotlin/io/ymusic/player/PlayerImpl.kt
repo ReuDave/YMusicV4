@@ -130,10 +130,9 @@ internal class PlayerImpl(
     private val _currentEngine = MutableStateFlow<MediaEngine<*>?>(null)
 
     init {
-        scope.launch {
-            delay(3_000)
-            prepareYoutubeEngine()
-        }
+        // At once, not a few seconds later: the YouTube session's scrape and base.js eval run while the
+        // app is still building its screens, so a first play finds the engine already warm.
+        scope.launch { prepareYoutubeEngine() }
         scope.launch { skipSponsorLoop() }
     }
 
@@ -624,7 +623,7 @@ internal class PlayerImpl(
         }
     }
 
-    /** UniPlayer: last 10s, playing, not buffering, not live, not loop-one — cue the next engine. */
+    /** UniPlayer: last [PRELOAD_LEAD_MS], playing, not buffering, not live, not loop-one — cue the next engine. */
     private fun maybePreloadNext() {
         if (released || prepareNextArmed) return
         val nextIndex = prepareNextIndex ?: return
@@ -1006,8 +1005,10 @@ internal class PlayerImpl(
         /** Keep this many items queued past the current one — legacy PlayerPlaylistMaintainer. */
         const val LOAD_AHEAD = 10
 
-        /** Cue the next item this close to the end — legacy UniPlayer. */
-        const val PRELOAD_LEAD_MS = 10_000L
+        /** Cue the next item this close to the end — legacy UniPlayer. Wide on purpose: the cue's own
+         *  `/player` round-trip and SABR manifest then finish long before the track does, so the next one
+         *  starts on the buffered edge instead of opening a session. */
+        const val PRELOAD_LEAD_MS = 30_000L
 
         /** UniPlayer `tryMakePlayerReady` timeout, for the engines that do not bound their own init. */
         const val PREPARE_TIMEOUT_MS = 10_000L

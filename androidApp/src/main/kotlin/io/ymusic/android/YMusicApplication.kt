@@ -302,13 +302,16 @@ class YMusicApplication : Application() {
     }
 
     private suspend fun buildServices(): SharedServices {
+        StartupTrace.mark(rootLogger, "services: begin")
         MseDecoderCaps.start(rootLogger)
         QuickJsRuntime.hostVersions = hostVersions()
         // YouTube + API cookies live in the WebView CookieManager (the login WebView writes
         // there; this jar is a wrapper so HTTP sees the same store).
         val cookies = WebViewCookieJar()
+        StartupTrace.mark(rootLogger, "services: webview cookie jar")
         // One client stack, one disk cache, shared by the engine and the player's embed fetch.
         val http = AppHttpClients(cacheDir.resolve("http-cache").toOkioPath(), logger = rootLogger)
+        StartupTrace.mark(rootLogger, "services: http clients")
         val settings = PrefsSettingsStore.open(this)
         if (Build.VERSION.SDK_INT >= 31) {
             val uiModes = getSystemService(UiModeManager::class.java)
@@ -444,8 +447,10 @@ class YMusicApplication : Application() {
             jsSource = engineSource,
         )
         engines.start()
+        StartupTrace.mark(rootLogger, "services: engine bundle started")
 
         val mediaStore = BetterMediaStore.create(mediaStoreAndroidDriver(this))
+        StartupTrace.mark(rootLogger, "services: media store")
 
         // Thumbnails: everything is a fetcher — http on a cache-less client (originals stream to
         // the fetcher's disk cache, decode from file) + local files + art:// embedded covers via
@@ -485,6 +490,7 @@ class YMusicApplication : Application() {
             builtImageLoader = it
         }
 
+        StartupTrace.mark(rootLogger, "services: image loader")
         val playerJs = playerJsSource(
             client = http.engine,
             config = remoteConfig.bundleConfig(remoteConfig.playerJs),
@@ -510,6 +516,7 @@ class YMusicApplication : Application() {
             configUpdates = remoteConfig.appUpdate,
         )
         updates.pruneDownloads()
+        StartupTrace.mark(rootLogger, "services: done")
         return SharedServices(http, cookies, settings, engines, cacheStore, mediaStore, playerJs, imageLoader, stats, updates, api, remoteConfig, runningBundles)
     }
 
@@ -589,6 +596,7 @@ class YMusicApplication : Application() {
         mseBridge: MseSurfaceBridge,
     ): AppGraph {
         val shared = services.await()
+        StartupTrace.mark(rootLogger, "graph: services awaited")
 
         // The player cache; shared read-only with the download stack so a download reuses segments already
         // cached from playback (never writing into it).
@@ -623,6 +631,7 @@ class YMusicApplication : Application() {
             cacheEnabled = { shared.remoteConfig.config.value.features.playerCacheEnabled },
         )
 
+        StartupTrace.mark(rootLogger, "graph: player cache + proxy")
         var ytEngine: io.ymusic.player.YtEngine? = null
         var msePlayer: MsePlayer? = null
         val player = createPlayer(
@@ -655,6 +664,7 @@ class YMusicApplication : Application() {
             ),
         )
         mseBridge.videoShown = { showsYoutubeVideo(player) }
+        StartupTrace.mark(rootLogger, "graph: player created")
 
         // Offline downloads: SABR stack + on-device ffmpeg. Spec from MSE /player + decoded SABR URL.
         val downloadService = run {
@@ -717,10 +727,12 @@ class YMusicApplication : Application() {
             )
         }
 
+        StartupTrace.mark(rootLogger, "graph: downloads")
         val versionName = packageManager.getPackageInfo(packageName, 0).versionName
         // Decided before the graph: a TV signs in through the phone (QR) rather than a WebView it cannot type into.
         AndroidInputMode.init(this)
         val television = AndroidInputMode.isTelevision
+        StartupTrace.mark(rootLogger, "graph: done")
         return AppGraph(
             shared.engines,
             player,

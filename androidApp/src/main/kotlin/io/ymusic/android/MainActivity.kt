@@ -602,6 +602,7 @@ class MainActivity : FragmentActivity() {
             LaunchedEffect(Unit) {
                 try {
                     graph = (application as YMusicApplication).graphAsync().await()
+                    StartupTrace.mark((application as YMusicApplication).rootLogger, "first composition: graph awaited")
                 } catch (c: kotlinx.coroutines.CancellationException) {
                     throw c // the effect was disposed — not a boot failure
                 } catch (t: Throwable) {
