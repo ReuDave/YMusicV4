@@ -319,6 +319,9 @@ class MsePlayer internal constructor(
         send { it.preload(source.videoId, log) }
     }
 
+    override val hasCuedMedia: Boolean
+        get() = loadingVideoId != null || loadedVideoId != null
+
     override fun play() {
         requireMainThread()
         if (released || !_status.value.state.readyToLoad) return
