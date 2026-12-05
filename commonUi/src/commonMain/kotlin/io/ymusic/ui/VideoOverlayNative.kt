@@ -9,11 +9,11 @@ import androidx.compose.runtime.setValue
 import kotlin.concurrent.Volatile
 
 /**
- * Overlay chrome on the video: armed when the transport is not inline (scrolled off /
- * landscape / fullscreen). Desktop paints this in the layout hole over the underlay Frame.
+ * Overlay chrome on the video: armed where the transport is not inline (landscape / fullscreen).
+ * Desktop paints this in the layout hole over the underlay Frame.
  */
 object VideoOverlayNative {
-    /** Portrait: inline transport has scrolled off or can't fit. Landscape/fullscreen: always true. */
+    /** Landscape and fullscreen: always true. The portrait player keeps its transport inline. */
     var armed by mutableStateOf(false)
 
     /** User-facing chrome on the video. */
