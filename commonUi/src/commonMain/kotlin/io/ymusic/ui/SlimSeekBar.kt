@@ -1,5 +1,7 @@
 package io.ymusic.ui
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -25,9 +27,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -82,6 +86,11 @@ fun SlimSeekBar(
     thumbColor: Color = DesignColors.Accent,
     thumbSize: Dp = 13.dp,
     trackHeight: Dp = 3.dp,
+    /** How thick the track gets while a drag or focus is on it, when there is no [playhead]. */
+    activeTrackHeight: Dp = trackHeight * 2,
+    /** Draw the round playhead at the position. Without one the track is the only marker of the
+     *  position — the 2026 YouTube Music scrubber — and it thickens while scrubbing instead. */
+    playhead: Boolean = true,
     barHeight: Dp = 20.dp,
     thumbShadow: Dp = 1.dp,
     /** Live fraction while dragging. Null on release or cancel. */
@@ -101,6 +110,19 @@ fun SlimSeekBar(
     fun fractionAt(x: Float, width: Int) = ((if (rtl) width - x else x) / width).coerceIn(0f, 1f)
     val focus = remember { MutableInteractionSource() }
     val focused by focus.collectIsFocusedAsState()
+    // A playhead-less bar has nothing else to show where it stands, so it carries the position in its
+    // own thickness: a touch thicker at rest, thicker again under a drag or keyboard focus. One dp
+    // value animates, so only this bar relayouts, not the screen around it.
+    val thickness = if (playhead) {
+        trackHeight
+    } else {
+        val animated by animateDpAsState(
+            if (dragging != null || focused) activeTrackHeight else trackHeight,
+            tween(120),
+            label = "seekThickness",
+        )
+        animated
+    }
     Box(
         modifier
             .height(barHeight)
@@ -149,8 +171,24 @@ fun SlimSeekBar(
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(trackHeight)
-                .clip(RoundedCornerShape(trackHeight / 2))
+                .height(thickness)
+                .then(
+                    // With no playhead the ring around the whole bar is the focus cue.
+                    if (!playhead && focused) {
+                        Modifier.drawBehind {
+                            drawRoundRect(
+                                color = thumbColor.copy(alpha = 0.5f),
+                                topLeft = Offset(-FocusRing.toPx() / 2, -FocusRing.toPx() / 2),
+                                size = Size(size.width + FocusRing.toPx(), size.height + FocusRing.toPx()),
+                                cornerRadius = CornerRadius((size.height + FocusRing.toPx()) / 2),
+                                style = Stroke(width = 1.5.dp.toPx()),
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
+                .clip(RoundedCornerShape(thickness / 2))
                 .background(trackColor)
                 .drawWithContent {
                     drawContent()
@@ -174,20 +212,22 @@ fun SlimSeekBar(
             }
             Box(Modifier.fillMaxWidth(shown).fillMaxHeight().background(fillColor))
         }
-        Box(
-            Modifier
-                .offset { IntOffset((shown * (widthPx - thumbSize.toPx())).roundToInt().coerceAtLeast(0), 0) }
-                .size(thumbSize)
-                .then(
-                    if (focused) {
-                        Modifier.drawBehind { drawCircle(thumbColor.copy(alpha = 0.3f), size.minDimension / 2 + FocusRing.toPx()) }
-                    } else {
-                        Modifier
-                    },
-                )
-                .shadow(thumbShadow, CircleShape)
-                .background(thumbColor, CircleShape),
-        )
+        if (playhead) {
+            Box(
+                Modifier
+                    .offset { IntOffset((shown * (widthPx - thumbSize.toPx())).roundToInt().coerceAtLeast(0), 0) }
+                    .size(thumbSize)
+                    .then(
+                        if (focused) {
+                            Modifier.drawBehind { drawCircle(thumbColor.copy(alpha = 0.3f), size.minDimension / 2 + FocusRing.toPx()) }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .shadow(thumbShadow, CircleShape)
+                    .background(thumbColor, CircleShape),
+            )
+        }
     }
 }
 

@@ -227,6 +227,8 @@
     <string name="captions_off">Feliratok ki</string>
     <string name="captions_auto_translate">Automatikus fordítás</string>
     <string name="up_next">Következik</string>
+    <string name="cd_expand_queue">Teljes várólista megjelenítése</string>
+    <string name="cd_collapse_queue">Lejátszó megjelenítése</string>
     <string name="queue_load_more">Továbbiak betöltése</string>
     <string name="queue_loading_more">Továbbiak betöltése…</string>
     <string name="queue_load_failed">Nem sikerült többet betölteni</string>
