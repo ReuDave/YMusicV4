@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -158,8 +159,10 @@ import io.ymusic.player.Player
 import io.ymusic.player.Progress
 import io.ymusic.player.QueueMore
 import io.ymusic.player.QueueState
+import io.ymusic.player.SkipSegment
 import io.ymusic.player.VideoQualityOption
 import io.ymusic.player.VideoQualityState
+import io.ymusic.player.formatProgressClock
 import io.ymusic.player.isEnded
 import io.ymusic.player.isPlaying
 import io.ymusic.settings.AppSettings
@@ -178,10 +181,8 @@ import io.ymusic.ui.resources.captions_auto_translate
 import io.ymusic.ui.resources.captions_off
 import io.ymusic.ui.resources.cd_captions
 import io.ymusic.ui.resources.cd_close
-import io.ymusic.ui.resources.cd_collapse_queue
 import io.ymusic.ui.resources.cd_download
 import io.ymusic.ui.resources.cd_exit_fullscreen
-import io.ymusic.ui.resources.cd_expand_queue
 import io.ymusic.ui.resources.cd_fill_video
 import io.ymusic.ui.resources.cd_fit_video
 import io.ymusic.ui.resources.cd_forward10
@@ -192,6 +193,7 @@ import io.ymusic.ui.resources.cd_next
 import io.ymusic.ui.resources.cd_pause
 import io.ymusic.ui.resources.cd_play
 import io.ymusic.ui.resources.cd_previous
+import io.ymusic.ui.resources.cd_queue_split
 import io.ymusic.ui.resources.cd_repeat_all
 import io.ymusic.ui.resources.cd_repeat_off
 import io.ymusic.ui.resources.cd_repeat_one
@@ -232,11 +234,21 @@ import io.ymusic.ui.resources.queue_load_more
 import io.ymusic.ui.resources.queue_loading_more
 import io.ymusic.ui.resources.queue_next
 import io.ymusic.ui.resources.queue_save_as_yt_playlist
+import io.ymusic.ui.resources.queue_search_empty
+import io.ymusic.ui.resources.queue_search_hint
 import io.ymusic.ui.resources.remove_from_queue
 import io.ymusic.ui.resources.retry
 import io.ymusic.ui.resources.rotation_free
 import io.ymusic.ui.resources.rotation_lock_landscape
 import io.ymusic.ui.resources.rotation_lock_portrait
+import io.ymusic.ui.resources.segment_filler
+import io.ymusic.ui.resources.segment_interaction
+import io.ymusic.ui.resources.segment_intro
+import io.ymusic.ui.resources.segment_music_offtopic
+import io.ymusic.ui.resources.segment_outro
+import io.ymusic.ui.resources.segment_preview
+import io.ymusic.ui.resources.segment_selfpromo
+import io.ymusic.ui.resources.segment_sponsor
 import io.ymusic.ui.resources.signin_button
 import io.ymusic.ui.resources.sound_eq
 import io.ymusic.ui.resources.sponsor_block_excluded
@@ -702,16 +714,22 @@ private fun PortraitNowPlaying(
     val current = queue.currentItem
 
     // Split player (the 2026 YouTube Music layout): a fixed player pane — title, artist, seek bar,
-    // transport — with the Up Next queue scrolling in its own list underneath it. Nothing scrolls the
-    // transport away, so the video overlay stays disarmed here: it would only be a second copy of it.
+    // transport — with the Up Next queue in its own list underneath, and a split the user drags. Nothing
+    // scrolls the transport away, so the video overlay stays disarmed: it would be a second copy of it.
     SideEffect { VideoOverlayNative.armed = false }
     val listState = rememberLazyListState()
     // Queue rows are all this list holds now, so indices are queue indices.
     val dragState = rememberReorderDragState(listState, indexOffset = 0) { from, to -> player.move(from, to) }
     val locateCurrent = rememberLocateCurrent(listState, queue.currentIndex, indexOffset = 0)
-    // Split or full queue. Remembered here, above both layouts, so the toggle only changes where the
-    // one queue list sits and not which list state it is attached to.
-    var queueExpanded by remember { mutableStateOf(false) }
+    // How far the queue has been dragged up into the split: 0 leaves the picture at its natural height
+    // (the layout as it was), 1 gives the queue all but the shortest the picture may get. Kept locally
+    // while a drag is on and written once it ends, so dragging is one save and not one per frame.
+    val storedShare by remember(graph) { graph.settings.flow(AppSettings.nowPlayingQueueShare) }
+        .collectAsStateWithLifecycle()
+    var draggedShare by remember { mutableStateOf<Float?>(null) }
+    val queueShare = (draggedShare ?: storedShare).coerceIn(0f, 1f)
+    val scope = rememberCoroutineScope()
+    var queueQuery by remember { mutableStateOf("") }
 
     Column(
         Modifier.fillMaxSize()
@@ -724,23 +742,23 @@ private fun PortraitNowPlaying(
         // window (split screen, a folded half screen) cannot give the fixed pane and the queue a full
         // portrait's worth, and guessing from the window size would only move the overflow around.
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-            val compact = maxHeight < PortraitTallMinHeight
             val natural = videoHeight ?: (maxWidth * 9f / 16f)
-            val queueFloor = (maxHeight * PortraitQueueFloorShare)
-                .coerceIn(PortraitQueueFloorMin, PortraitQueueFloorMax)
-            // Below PortraitTallMinHeight the pane compacts and the video keeps only what the queue's
-            // floor and that pane leave over, so the queue is never squeezed out of the window.
-            val videoCap = if (compact) {
-                (maxHeight - queueFloor - PortraitCompactPaneHeight).coerceAtLeast(PortraitShortVideoFloor)
-            } else {
-                natural
-            }
+            val density = LocalDensity.current
+            // The pane's own height, measured: the split divides what the pane leaves, and a guessed
+            // pane height would put the handle in the wrong place at another font scale.
+            var paneHeight by remember { mutableStateOf(0.dp) }
+            val space = (maxHeight - paneHeight).coerceAtLeast(PortraitShortVideoFloor)
+            // The queue's floor keeps its rows readable on a short window, so the picture is the side
+            // that gives height up — down to PortraitShortVideoFloor. That range is what the handle
+            // moves through, continuously, and the share is where along it the user stopped.
+            val videoBase = minOf(natural, (space - PortraitQueueMinRows).coerceAtLeast(PortraitShortVideoFloor))
+            val video = videoBase - (videoBase - PortraitShortVideoFloor) * queueShare
             Column(Modifier.fillMaxSize()) {
                 // Video surface — the shell's shared container; each engine shows/hides its own picture.
                 // Black: HW overlay letterbox is transparent, so this fill is the bars.
                 Box(
                     Modifier.fillMaxWidth()
-                        .height(minOf(natural, videoCap))
+                        .height(video)
                         .then(if (desktopLayoutHole) Modifier else Modifier.background(Color.Black)),
                 ) {
                     PlayerSurfaceHole(
@@ -771,27 +789,20 @@ private fun PortraitNowPlaying(
                 }
 
                 // The fixed player pane: it never scrolls, so the transport and the artist stay in reach.
-                // Compact, it drops its paddings, sizes and the transport a step, which is the only way
-                // a half-height window fits a picture, a pane and a queue at once.
+                // A short window does not resize it — the split above gives up picture height instead.
                 Column(
-                    Modifier.fillMaxWidth().background(DesignColors.Surface),
+                    Modifier.fillMaxWidth()
+                        .background(DesignColors.Surface)
+                        .onSizeChanged { paneHeight = with(density) { it.height.toDp() } },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Column(
-                        Modifier.fillMaxWidth().padding(
-                            start = 20.dp,
-                            end = 20.dp,
-                            top = if (compact) 8.dp else 18.dp,
-                        ),
+                        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
                             current?.displayTitle.orEmpty(),
-                            style = TextStyle(
-                                fontSize = if (compact) 16.sp else 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = DesignColors.InkStrong,
-                            ),
+                            style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = DesignColors.InkStrong),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center,
@@ -800,62 +811,40 @@ private fun PortraitNowPlaying(
                         ArtistLine(
                             current,
                             status,
-                            TextStyle(
-                                fontSize = if (compact) 14.sp else 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = DesignColors.Accent,
-                            ),
-                            Modifier.padding(top = if (compact) 3.dp else 6.dp),
+                            TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = DesignColors.Accent),
+                            Modifier.padding(top = 6.dp),
                         )
                     }
-                    SeekBar(player, progress, compact = compact)
-                    TransportRow(
-                        coordinator,
-                        status.showsPause(),
-                        playSize = if (compact) 48.dp else 64.dp,
-                        scale = if (compact) 0.88f else 1f,
-                        verticalPadding = if (compact) 6.dp else 14.dp,
-                    )
+                    SeekBar(player, progress)
+                    TransportRow(coordinator, status.showsPause())
                 }
 
-                // The queue panel: its own list, so it scrolls without moving the player above. Split,
-                // it fills the room the pane left; dragged up it covers the pane instead.
-                if (!queueExpanded) {
-                    PortraitQueuePane(
-                        coordinator,
-                        queue,
-                        listState,
-                        dragState,
-                        locateCurrent,
-                        expanded = false,
-                        onToggleExpanded = { queueExpanded = true },
-                    )
-                }
-            }
-            // The full queue: the same list over the fixed player layer, which stays composed — and so
-            // keeps its video surface — underneath. It snaps rather than slides: an animated height or
-            // offset wrapped around a LazyColumn would put frames into the list's own scroll path.
-            if (queueExpanded) {
-                Column(Modifier.matchParentSize().background(DesignColors.Surface)) {
-                    PortraitQueuePane(
-                        coordinator,
-                        queue,
-                        listState,
-                        dragState,
-                        locateCurrent,
-                        expanded = true,
-                        onToggleExpanded = { queueExpanded = false },
-                    )
-                }
+                // The queue panel: its own list, so it scrolls without moving the player above, and
+                // its handle sets how much of the window it takes from the picture.
+                PortraitQueuePane(
+                    coordinator,
+                    queue,
+                    listState,
+                    dragState,
+                    locateCurrent,
+                    query = queueQuery,
+                    onQueryChange = { queueQuery = it },
+                    share = queueShare,
+                    onShareChange = { draggedShare = it },
+                    onShareSettled = { settled ->
+                        scope.launch { graph.settings.put(AppSettings.nowPlayingQueueShare, settled) }
+                    },
+                    rangePx = with(density) { (videoBase - PortraitShortVideoFloor).toPx() },
+                )
             }
         }
     }
 }
 
 /**
- * The portrait queue panel: the grab handle, the queue's header and its list. It is the same panel at
- * both sizes — split under the player pane, full over it — so the toggle moves the list rather than
- * rebuilding it: the scroll position, the reorder drag and the load-more focus are the caller's.
+ * The portrait queue panel: the split's handle, the queue's header, its filter and its list. The list
+ * state, the reorder drag and the load-more focus stay the caller's, so growing the panel by dragging
+ * the handle moves nothing but the panel's edge.
  */
 @Composable
 private fun ColumnScope.PortraitQueuePane(
@@ -864,14 +853,35 @@ private fun ColumnScope.PortraitQueuePane(
     listState: LazyListState,
     dragState: ReorderDragState,
     locateCurrent: (() -> Unit)?,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    share: Float,
+    onShareChange: (Float) -> Unit,
+    onShareSettled: (Float) -> Unit,
+    rangePx: Float,
 ) {
     val player = coordinator.player
-    QueueGrabber(expanded, onToggleExpanded)
+    QueueSplitHandle(share, onShareChange, onShareSettled, rangePx)
     HorizontalDivider(color = DesignColors.Divider)
     QueueHeader(coordinator, queue.currentIndex, queue.displayTotal, queue.shuffle, queue.loopMode, locateCurrent)
+    QueueSearchField(query, onQueryChange)
     HorizontalDivider(color = DesignColors.Divider)
+    // Filtered rows keep their queue index — play, remove and the now-playing mark address the queue by
+    // it, not by where the row landed in the list.
+    val filtering = query.isNotBlank()
+    // The first keystroke moves the list to its first match: the filter may leave the rows it keeps
+    // anywhere, and a result list scrolled past its own end shows nothing.
+    LaunchedEffect(filtering) {
+        if (filtering) listState.scrollToItem(0)
+    }
+    val rows = remember(queue.items, query) {
+        val needle = query.trim()
+        if (needle.isEmpty()) {
+            queue.items.withIndex().toList()
+        } else {
+            queue.items.withIndex().filter { (_, item) -> item.matchesQueueQuery(needle) }
+        }
+    }
     val queueMoreFocus = remember { LoadMoreFocus() }
     QueueMoreSettle(queueMoreFocus, queue)
     LazyColumn(
@@ -879,51 +889,114 @@ private fun ColumnScope.PortraitQueuePane(
         modifier = Modifier.weight(1f).background(DesignColors.Surface).itemList(),
         overscrollEffect = null,
     ) {
-        itemsIndexed(queue.items) { index, item ->
-            val isCurrent = index == queue.currentIndex
-            QueueRow(coordinator, index, item, current = isCurrent, dragState, modifier = queueMoreFocus.item(index))
+        items(rows.size) { position ->
+            val row = rows[position]
+            QueueRow(
+                coordinator,
+                row.index,
+                row.value,
+                current = row.index == queue.currentIndex,
+                dragState,
+                reorderable = !filtering,
+                modifier = queueMoreFocus.item(row.index),
+            )
         }
-        queue.more?.let { more -> item { QueueMoreRow(player, more, queue.items.size, queueMoreFocus) } }
+        // While filtering the list is the matches, so the queue's tail (load more, end of queue) is out of
+        // the way — and a query with no answer says so instead of leaving an empty pane.
+        if (filtering) {
+            if (rows.isEmpty()) item { QueueNoMatches() }
+        } else {
+            queue.more?.let { more -> item { QueueMoreRow(player, more, queue.items.size, queueMoreFocus) } }
+        }
     }
 }
 
-/** The queue's drag handle: up opens the full queue, down puts the player back, and a tap does either,
- *  so a screen reader gets a plain button. Only this row takes the drag; the list below keeps its own. */
+/** The queue's filter field: narrows the rows to the ones whose title or artist matches. */
 @Composable
-private fun QueueGrabber(expanded: Boolean, onToggleExpanded: () -> Unit) {
-    val threshold = with(LocalDensity.current) { QueueGrabberDragThreshold.toPx() }
-    val label = stringResource(if (expanded) Res.string.cd_collapse_queue else Res.string.cd_expand_queue)
+private fun QueueSearchField(query: String, onQueryChange: (String) -> Unit) {
+    AppTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        label = stringResource(Res.string.queue_search_hint),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = DesignSpacing.Space8),
+    )
+}
+
+/** Whether [this] answers the queue's filter: title or artist, case-insensitively. */
+private fun PlayableItem.matchesQueueQuery(needle: String): Boolean =
+    displayTitle.contains(needle, ignoreCase = true) ||
+        displaySubtitle?.contains(needle, ignoreCase = true) == true
+
+@Composable
+private fun QueueNoMatches() {
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = DesignSpacing.Space16, vertical = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            stringResource(Res.string.queue_search_empty),
+            style = TextStyle(fontSize = 13.sp, color = DesignColors.InkSecondary),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * The split's handle, where the player pane meets the queue: dragged up it gives the queue more of the
+ * window (the picture letterboxes shorter), dragged down it gives the height back, continuously — the
+ * saved share is exactly where the finger let go. Arrow keys and a screen reader's adjust gesture step
+ * it too. Only this row takes the drag, so the list below keeps its own scroll.
+ */
+@Composable
+private fun QueueSplitHandle(
+    share: Float,
+    onShareChange: (Float) -> Unit,
+    onShareSettled: (Float) -> Unit,
+    rangePx: Float,
+) {
+    val label = stringResource(Res.string.cd_queue_split)
+    val value = "${(share.coerceIn(0f, 1f) * 100).roundToInt()}%"
+    val focus = remember { MutableInteractionSource() }
+    val currentShare by rememberUpdatedState(share)
     Box(
         Modifier.fillMaxWidth()
             .background(DesignColors.Surface)
-            .pointerInput(expanded, threshold) {
+            .adjustable(label, value, share, QueueSplitKeyStep, true, focus, vertical = true) { onShareChange(it) }
+            .pointerInput(rangePx) {
+                var start = 0f
                 var dragged = 0f
+                fun share() = (start + dragged).coerceIn(0f, 1f)
                 detectVerticalDragGestures(
-                    onDragEnd = {
-                        val toggles = if (expanded) dragged > threshold else -dragged > threshold
-                        if (toggles) onToggleExpanded()
+                    onDragStart = {
+                        start = currentShare
                         dragged = 0f
                     },
-                    onDragCancel = { dragged = 0f },
-                ) { _, dragAmount -> dragged += dragAmount }
+                    onDragEnd = { onShareSettled(share()) },
+                    onDragCancel = { onShareSettled(share()) },
+                ) { change, amount ->
+                    if (rangePx <= 0f) return@detectVerticalDragGestures
+                    change.consume()
+                    dragged -= amount / rangePx // up (a negative y) grows the queue
+                    onShareChange(share())
+                }
             }
-            .clickable(onClickLabel = label, role = Role.Button, onClick = onToggleExpanded)
-            .padding(vertical = QueueGrabberPadding),
+            .padding(vertical = QueueSplitHandlePadding),
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.width(QueueGrabberWidth)
-                .height(QueueGrabberHeight)
+            Modifier.width(QueueSplitHandleWidth)
+                .height(QueueSplitHandleHeight)
                 .clip(CircleShape)
                 .background(DesignColors.OutlineSoft),
         )
     }
 }
 
-private val QueueGrabberDragThreshold = 24.dp
-private val QueueGrabberWidth = 36.dp
-private val QueueGrabberHeight = 4.dp
-private val QueueGrabberPadding = 10.dp
+/** The handle's pill, and the grab room above and below it. The strip is thin because it is a divider,
+ *  but it runs the screen's whole width, so the finger has nothing to aim at along it. */
+private val QueueSplitHandleWidth = 36.dp
+private val QueueSplitHandleHeight = 4.dp
+private val QueueSplitHandlePadding = 10.dp
 
 /** Landscape split (mockup `.ls`): video left with overlaid controls; the queue pane on the right,
  *  [queuePaneWidth] wide. */
@@ -1082,21 +1155,15 @@ private val SideBySideMinWidth = QueuePaneMinWidth * 2
 /** Most of a wider-than-tall window's height the stacked video may take, so the list below stays usable. */
 private const val WideStackedVideoShare = 0.6f
 
-/** Below this pane height the portrait layout compacts: split screen and half-height windows leave less
- *  than a full video, meta block and queue can share. */
-private val PortraitTallMinHeight = 620.dp
+/** What the queue keeps of the split even when it is dragged all the way down: a queue row is 64dp
+ *  (48dp thumb plus two 8dp paddings), so this is a row and a half — enough of a list to read. */
+private val PortraitQueueMinRows = 96.dp
 
-/** The compact meta block's height (title, artist, seek bar, transport). The short window's video cap
- *  subtracts it, so the queue's floor is space the pane cannot spend. */
-private val PortraitCompactPaneHeight = 168.dp
-
-/** Space the queue keeps in a short window: a share of the pane, kept within these bounds. */
-private const val PortraitQueueFloorShare = 0.35f
-private val PortraitQueueFloorMin = 96.dp
-private val PortraitQueueFloorMax = 200.dp
-
-/** The shortest the picture may get before the space is better spent on the queue. */
+/** The shortest the picture may get: a strip, with the pane's transport still the player below it. */
 private val PortraitShortVideoFloor = 40.dp
+
+/** How much of the split one arrow key moves the handle. */
+private const val QueueSplitKeyStep = 0.1f
 
 /** Pane width from which queue rows take the larger thumb and text. */
 private val QueueLargeRowsFrom = 380.dp
@@ -2215,17 +2282,10 @@ private fun lyricsSearchUrl(item: PlayableItem): String {
 
 /** 3dp track, orange fill, 13dp orange thumb; the m:ss / h:mm:ss labels underneath. */
 @Composable
-private fun SeekBar(player: io.ymusic.player.Player, progress: Progress, compact: Boolean = false) {
+private fun SeekBar(player: io.ymusic.player.Player, progress: Progress) {
     var scrubMs by remember { mutableStateOf<Long?>(null) }
     val labelProgress = scrubMs?.let { progress.copy(positionMs = it) } ?: progress
-    Column(
-        Modifier.fillMaxWidth().padding(
-            start = 16.dp,
-            end = 16.dp,
-            top = if (compact) 8.dp else 16.dp,
-            bottom = if (compact) 0.dp else 2.dp,
-        ),
-    ) {
+    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 2.dp)) {
         SeekSlider(player, progress, trackColor = DesignColors.OutlineSoft, onScrubMs = { scrubMs = it })
         MediaLtr {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2276,6 +2336,7 @@ internal fun SeekSlider(
     val queue by player.queue.collectAsStateWithLifecycle()
     val streamed = queue.currentItem !is PlayableItem.LocalMedia
     val skipFractions = remember(skipSegments, durationMs) { skipSegmentFractions(skipSegments, durationMs) }
+    val scrubLabel = scrubBubbleLabel(durationMs, skipSegments)
     MediaLtr {
         SlimSeekBar(
             fraction = if (durationMs > 0) progress.positionMs.toFloat() / durationMs else 0f,
@@ -2292,8 +2353,51 @@ internal fun SeekSlider(
             trackHeight = SeekTrackHeight,
             activeTrackHeight = SeekTrackActiveHeight,
             playhead = false,
+            scrubLabel = scrubLabel,
             a11y = seekBarA11y(progress),
         )
+    }
+}
+
+/**
+ * What the drag bubble says: the time under the finger, and the SponsorBlock name of the skip segment it
+ * lands in. Built — and its category names resolved — only when the duration, the segments or the
+ * translation change, so a drag reads a small map instead of composing anything.
+ */
+@Composable
+private fun scrubBubbleLabel(durationMs: Long, segments: List<SkipSegment>): ((Float) -> String)? {
+    val sponsor = stringResource(Res.string.segment_sponsor)
+    val selfPromo = stringResource(Res.string.segment_selfpromo)
+    val interaction = stringResource(Res.string.segment_interaction)
+    val intro = stringResource(Res.string.segment_intro)
+    val outro = stringResource(Res.string.segment_outro)
+    val preview = stringResource(Res.string.segment_preview)
+    val musicOffTopic = stringResource(Res.string.segment_music_offtopic)
+    val filler = stringResource(Res.string.segment_filler)
+    val names = remember(sponsor, selfPromo, interaction, intro, outro, preview, musicOffTopic, filler) {
+        mapOf(
+            "sponsor" to sponsor,
+            "selfpromo" to selfPromo,
+            "interaction" to interaction,
+            "intro" to intro,
+            "outro" to outro,
+            "preview" to preview,
+            "music_offtopic" to musicOffTopic,
+            "filler" to filler,
+        )
+    }
+    if (durationMs <= 0L) return null
+    return remember(durationMs, segments, names) {
+        val label: (Float) -> String = { fraction ->
+            val ms = (fraction.coerceIn(0f, 1f) * durationMs).toLong()
+            val name = segments
+                .firstOrNull { ms >= it.startMs && ms < it.startMs + it.lengthMs }
+                ?.category
+                ?.let(names::get)
+            val clock = formatProgressClock(ms)
+            if (name == null) clock else "$clock · $name"
+        }
+        label
     }
 }
 
@@ -2331,11 +2435,10 @@ private fun TransportRow(
     playForeground: Color = DesignColors.OnInk,
     playSize: Dp = 64.dp,
     scale: Float = 1f,
-    verticalPadding: Dp = 14.dp,
 ) {
     val player = coordinator.player
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        MediaLtr { TransportButtons(player, playing, iconTint, playBackground, playForeground, playSize, scale, verticalPadding) }
+        MediaLtr { TransportButtons(player, playing, iconTint, playBackground, playForeground, playSize, scale) }
     }
 }
 
@@ -2362,7 +2465,6 @@ private fun TransportButtons(
     playForeground: Color,
     playSize: Dp,
     scale: Float,
-    verticalPadding: Dp,
 ) {
     val iconSize = (24.dp * scale).evenPx()
     val hitSize = (40.dp * scale).evenPx()
@@ -2373,7 +2475,7 @@ private fun TransportButtons(
         Modifier
             .widthIn(max = 480.dp * scale)
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = verticalPadding),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2557,6 +2659,7 @@ private fun QueueRow(
     dragState: ReorderDragState,
     large: Boolean = false,
     focusRequester: FocusRequester? = null,
+    reorderable: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val dragging = dragState.draggingIndex == index
@@ -2572,11 +2675,13 @@ private fun QueueRow(
     }
     SwipeToDismissBox(
         swipeState,
+        // Swiping the row to the left takes it out of the queue: the commonest queue edit, without the
+        // menu. The delete mark sits at the end edge, where the row uncovers it.
         backgroundContent = {
             if (swipeState.dismissDirection != SwipeToDismissBoxValue.Settled) {
                 Box(
                     Modifier.fillMaxSize().background(DesignColors.SurfaceDim).padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.CenterStart,
+                    contentAlignment = Alignment.CenterEnd,
                 ) {
                     Icon(Icons.Outlined.Delete, null, Modifier.size(20.dp), tint = DesignColors.InkSecondary)
                 }
@@ -2585,11 +2690,11 @@ private fun QueueRow(
         modifier = Modifier
             .zIndex(if (dragging) 1f else 0f)
             .graphicsLayer { translationY = if (dragging) dragState.dragOffset else 0f },
-        enableDismissFromEndToStart = false,
+        enableDismissFromStartToEnd = false,
         gesturesEnabled = dragState.draggingIndex == null,
     ) {
         val swiping = swipeState.dismissDirection != SwipeToDismissBoxValue.Settled
-        QueueRowContent(coordinator, index, item, current, dragState, large, dragging, swiping, focusRequester, modifier)
+        QueueRowContent(coordinator, index, item, current, dragState, large, dragging, swiping, focusRequester, reorderable, modifier)
     }
 }
 
@@ -2604,6 +2709,7 @@ private fun QueueRowContent(
     dragging: Boolean,
     swiping: Boolean,
     focusRequester: FocusRequester? = null,
+    reorderable: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val sub = listOfNotNull(item.displayDuration, item.displaySubtitle).joinToString(" · ")
@@ -2642,17 +2748,29 @@ private fun QueueRowContent(
             Modifier
                 .align(Alignment.CenterVertically)
                 .size(18.dp)
-                .pointerInput(dragState, index) {
-                    detectDragGestures(
-                        onDragStart = { dragState.start(index) },
-                        onDragEnd = dragState::end,
-                        onDragCancel = dragState::end,
-                    ) { change, amount ->
-                        change.consume()
-                        dragState.drag(amount.y)
-                    }
-                },
-            tint = if (current) DesignColors.Accent else DesignColors.Outline,
+                .then(
+                    // A filtered list's positions are not queue indices, so it keeps the handle's place
+                    // but not the drag: moving a row there would move the wrong song.
+                    if (reorderable) {
+                        Modifier.pointerInput(dragState, index) {
+                            detectDragGestures(
+                                onDragStart = { dragState.start(index) },
+                                onDragEnd = dragState::end,
+                                onDragCancel = dragState::end,
+                            ) { change, amount ->
+                                change.consume()
+                                dragState.drag(amount.y)
+                            }
+                        }
+                    } else {
+                        Modifier
+                    },
+                ),
+            tint = when {
+                !reorderable -> DesignColors.OutlineSoft
+                current -> DesignColors.Accent
+                else -> DesignColors.Outline
+            },
         )
         Box(
             Modifier.size(if (large) 60.dp else 48.dp).clip(RoundedCornerShape(6.dp)).a11ySilent(),

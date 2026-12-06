@@ -278,8 +278,9 @@
     <string name="captions_off">CC off</string>
     <string name="captions_auto_translate">Auto-translate</string>
     <string name="up_next">Up next</string>
-    <string name="cd_expand_queue">Show the full queue</string>
-    <string name="cd_collapse_queue">Show the player</string>
+    <string name="cd_queue_split">Queue size</string>
+    <string name="queue_search_hint">Search the queue</string>
+    <string name="queue_search_empty">No matches in the queue</string>
     <string name="queue_load_more">Load more</string>
     <string name="queue_loading_more">Loading more…</string>
     <string name="queue_load_failed">Couldn’t load more</string>
@@ -504,6 +505,14 @@
     <string name="settings_stable_volume_hint">Evens out loud and quiet parts and plays every song at a similar loudness.</string>
     <string name="sponsor_block_included">SponsorBlock enabled for this video</string>
     <string name="sponsor_block_excluded">SponsorBlock disabled for this video</string>
+    <string name="segment_sponsor">Sponsor</string>
+    <string name="segment_selfpromo">Self-promo</string>
+    <string name="segment_interaction">Interaction</string>
+    <string name="segment_intro">Intro</string>
+    <string name="segment_outro">Outro</string>
+    <string name="segment_preview">Preview</string>
+    <string name="segment_music_offtopic">Non-music</string>
+    <string name="segment_filler">Filler</string>
     <string name="settings_sound">Sound</string>
     <string name="settings_sound_hint">Volume, speed, equalizer, and virtualizer</string>
     <string name="settings_speed_hint">Playback speed and pitch</string>

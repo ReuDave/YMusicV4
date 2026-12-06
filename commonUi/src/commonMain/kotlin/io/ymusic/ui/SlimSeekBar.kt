@@ -35,10 +35,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.ymusic.player.SkipSegment
 import kotlin.math.roundToInt
 
@@ -91,6 +96,10 @@ fun SlimSeekBar(
     /** Draw the round playhead at the position. Without one the track is the only marker of the
      *  position — the 2026 YouTube Music scrubber — and it thickens while scrubbing instead. */
     playhead: Boolean = true,
+    /** What the bubble above the bar says at a live fraction while dragging — the exact time, and the
+     *  skip segment's name when one sits under it. Null for no bubble. The bubble is DRAWN, never laid
+     *  out, so a drag changes no sizes and runs no animation around the bar. */
+    scrubLabel: ((Float) -> String)? = null,
     barHeight: Dp = 20.dp,
     thumbShadow: Dp = 1.dp,
     /** Live fraction while dragging. Null on release or cancel. */
@@ -110,6 +119,15 @@ fun SlimSeekBar(
     fun fractionAt(x: Float, width: Int) = ((if (rtl) width - x else x) / width).coerceIn(0f, 1f)
     val focus = remember { MutableInteractionSource() }
     val focused by focus.collectIsFocusedAsState()
+    // Measured once per label, the drag bubble's text is a draw call: it needs no composable, so it adds
+    // nothing to measure or place while the finger moves. The colours are read here, in composition,
+    // because the palette is a composable local and the draw lambda is not composable.
+    val measurer = rememberTextMeasurer()
+    val bubbleBackground = DesignColors.Accent
+    val bubbleForeground = DesignColors.OnAccent
+    val bubbleStyle = remember(bubbleForeground) {
+        TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = bubbleForeground)
+    }
     // A playhead-less bar has nothing else to show where it stands, so it carries the position in its
     // own thickness: a touch thicker at rest, thicker again under a drag or keyboard focus. One dp
     // value animates, so only this bar relayouts, not the screen around it.
@@ -126,6 +144,29 @@ fun SlimSeekBar(
     Box(
         modifier
             .height(barHeight)
+            .drawWithContent {
+                drawContent()
+                val label = scrubLabel ?: return@drawWithContent
+                val fraction = dragging ?: return@drawWithContent
+                val text = label(fraction)
+                if (text.isEmpty()) return@drawWithContent
+                val bubble = measurer.measure(text, bubbleStyle, maxLines = 1, softWrap = false)
+                val padH = BubblePaddingHorizontal.toPx()
+                val padV = BubblePaddingVertical.toPx()
+                val bubbleWidth = bubble.size.width + padH * 2
+                val bubbleHeight = bubble.size.height + padV * 2
+                // Centred on the finger, kept inside the bar, and lifted clear of it.
+                val centre = (if (rtl) 1f - fraction else fraction) * size.width
+                val left = (centre - bubbleWidth / 2).coerceIn(0f, (size.width - bubbleWidth).coerceAtLeast(0f))
+                val top = -bubbleHeight - BubbleGap.toPx()
+                drawRoundRect(
+                    color = bubbleBackground,
+                    topLeft = Offset(left, top),
+                    size = Size(bubbleWidth, bubbleHeight),
+                    cornerRadius = CornerRadius(bubbleHeight / 2),
+                )
+                drawText(bubble, topLeft = Offset(left + padH, top + padV))
+            }
             .then(
                 if (a11y == null) {
                     Modifier
@@ -232,3 +273,8 @@ fun SlimSeekBar(
 }
 
 private val FocusRing = 5.dp
+
+/** The drag bubble's room around its text, and how far it sits above the bar. */
+private val BubblePaddingHorizontal = 8.dp
+private val BubblePaddingVertical = 5.dp
+private val BubbleGap = 6.dp
