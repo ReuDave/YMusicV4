@@ -102,6 +102,12 @@ object AppSettings {
     /** Player cache size limit in MB; 0 = no cache. The cache also leaves the disk's last 100 MB free. */
     val playerCacheMaxMb = IntSetting("playerCache.maxMb", 2048)
 
+    /**
+     * How far the portrait queue has been dragged up into the player split, 0..1: 0 is the picture at
+     * its natural height, 1 the queue taking all but the shortest the picture may get.
+     */
+    val nowPlayingQueueShare = FloatSetting("player.queueShare", 0f)
+
     /** UI language override (BCP-47); empty = follow the system locale. */
     val uiLanguage = StringSetting("app.uiLanguage", "")
 

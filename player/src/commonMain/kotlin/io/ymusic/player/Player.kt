@@ -248,5 +248,6 @@ fun createPlayer(
  */
 data class WatchNextSeen(val videoId: String, val contentsJson: String)
 
-/** A SponsorBlock skip range in media time. [startMs] is the play-head that arms the skip. */
-data class SkipSegment(val startMs: Long, val lengthMs: Long)
+/** A SponsorBlock skip range in media time. [startMs] is the play-head that arms the skip; [category] is
+ *  SponsorBlock's own name for what the range is, so the UI can say which one it is under the finger. */
+data class SkipSegment(val startMs: Long, val lengthMs: Long, val category: String = "")

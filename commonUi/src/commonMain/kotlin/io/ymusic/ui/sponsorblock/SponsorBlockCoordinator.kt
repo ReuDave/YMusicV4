@@ -65,6 +65,7 @@ internal fun List<SponsorBlockSegment>.toPlayerSkipSegments(): List<SkipSegment>
             SkipSegment(
                 startMs = (seg.startTime * 1_000.0).toLong(),
                 lengthMs = lengthMs,
+                category = seg.category,
             )
         }
     }

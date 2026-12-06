@@ -227,8 +227,9 @@
     <string name="captions_off">Feliratok ki</string>
     <string name="captions_auto_translate">Automatikus fordítás</string>
     <string name="up_next">Következik</string>
-    <string name="cd_expand_queue">Teljes várólista megjelenítése</string>
-    <string name="cd_collapse_queue">Lejátszó megjelenítése</string>
+    <string name="cd_queue_split">Várólista mérete</string>
+    <string name="queue_search_hint">Keresés a várólistán</string>
+    <string name="queue_search_empty">Nincs találat a várólistán</string>
     <string name="queue_load_more">Továbbiak betöltése</string>
     <string name="queue_loading_more">Továbbiak betöltése…</string>
     <string name="queue_load_failed">Nem sikerült többet betölteni</string>
@@ -431,6 +432,14 @@
     <string name="settings_stable_volume_hint">Kiegyenlíti a hangos és halk részeket, és minden dalt hasonló hangerővel játszik le.</string>
     <string name="sponsor_block_included">SponsorBlock bekapcsolva ehhez a videóhoz</string>
     <string name="sponsor_block_excluded">SponsorBlock kikapcsolva ehhez a videóhoz</string>
+    <string name="segment_sponsor">Szponzor</string>
+    <string name="segment_selfpromo">Önreklám</string>
+    <string name="segment_interaction">Interakció</string>
+    <string name="segment_intro">Bevezető</string>
+    <string name="segment_outro">Befejezés</string>
+    <string name="segment_preview">Előzetes</string>
+    <string name="segment_music_offtopic">Nem zenei rész</string>
+    <string name="segment_filler">Kitérő</string>
     <string name="settings_sound">Hang</string>
     <string name="settings_sound_hint">Hangerő, sebesség, hangszínszabályzó és virtualizáló</string>
     <string name="settings_speed_hint">Lejátszási sebesség és hangmagasság</string>
