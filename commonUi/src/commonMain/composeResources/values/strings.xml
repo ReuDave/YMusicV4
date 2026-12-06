@@ -278,6 +278,8 @@
     <string name="captions_off">CC off</string>
     <string name="captions_auto_translate">Auto-translate</string>
     <string name="up_next">Up next</string>
+    <string name="cd_expand_queue">Show the full queue</string>
+    <string name="cd_collapse_queue">Show the player</string>
     <string name="queue_load_more">Load more</string>
     <string name="queue_loading_more">Loading more…</string>
     <string name="queue_load_failed">Couldn’t load more</string>

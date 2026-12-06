@@ -8,12 +8,14 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -176,8 +178,10 @@ import io.ymusic.ui.resources.captions_auto_translate
 import io.ymusic.ui.resources.captions_off
 import io.ymusic.ui.resources.cd_captions
 import io.ymusic.ui.resources.cd_close
+import io.ymusic.ui.resources.cd_collapse_queue
 import io.ymusic.ui.resources.cd_download
 import io.ymusic.ui.resources.cd_exit_fullscreen
+import io.ymusic.ui.resources.cd_expand_queue
 import io.ymusic.ui.resources.cd_fill_video
 import io.ymusic.ui.resources.cd_fit_video
 import io.ymusic.ui.resources.cd_forward10
@@ -705,6 +709,9 @@ private fun PortraitNowPlaying(
     // Queue rows are all this list holds now, so indices are queue indices.
     val dragState = rememberReorderDragState(listState, indexOffset = 0) { from, to -> player.move(from, to) }
     val locateCurrent = rememberLocateCurrent(listState, queue.currentIndex, indexOffset = 0)
+    // Split or full queue. Remembered here, above both layouts, so the toggle only changes where the
+    // one queue list sits and not which list state it is attached to.
+    var queueExpanded by remember { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxSize()
@@ -713,87 +720,210 @@ private fun PortraitNowPlaying(
     ) {
         PlayerTopBar(coordinator, onClose)
 
-        // Video surface — the shell's shared container; each engine shows/hides its own picture.
-        // Black: HW overlay letterbox is transparent, so this fill is the bars.
-        Box(
-            Modifier.fillMaxWidth()
-                .then(if (videoHeight != null) Modifier.height(videoHeight) else Modifier.aspectRatio(16f / 9f))
-                .then(if (desktopLayoutHole) Modifier else Modifier.background(Color.Black)),
-        ) {
-            PlayerSurfaceHole(
-                player,
-                graph.playerSurface,
-                current?.displayThumbnailUrl,
-                Modifier.fillMaxSize(),
-                settings = graph.settings,
-            )
-            VideoOverlayHost(Modifier.fillMaxSize()) {
-                // No transport overlay here: the player pane below carries it, always visible.
-                BufferingIndicator(status)
-                status.error?.let { PlaybackErrorText(graph, it, VideoOverlayNative.showing) }
-                PlayerCaptionOverlay(graph, player, overlayVisible = VideoOverlayNative.showing)
-                Row(
-                    Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+        // Everything under the top bar shares the height that is left, and is measured here: a short
+        // window (split screen, a folded half screen) cannot give the fixed pane and the queue a full
+        // portrait's worth, and guessing from the window size would only move the overflow around.
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            val compact = maxHeight < PortraitTallMinHeight
+            val natural = videoHeight ?: (maxWidth * 9f / 16f)
+            val queueFloor = (maxHeight * PortraitQueueFloorShare)
+                .coerceIn(PortraitQueueFloorMin, PortraitQueueFloorMax)
+            // Below PortraitTallMinHeight the pane compacts and the video keeps only what the queue's
+            // floor and that pane leave over, so the queue is never squeezed out of the window.
+            val videoCap = if (compact) {
+                (maxHeight - queueFloor - PortraitCompactPaneHeight).coerceAtLeast(PortraitShortVideoFloor)
+            } else {
+                natural
+            }
+            Column(Modifier.fillMaxSize()) {
+                // Video surface — the shell's shared container; each engine shows/hides its own picture.
+                // Black: HW overlay letterbox is transparent, so this fill is the bars.
+                Box(
+                    Modifier.fillMaxWidth()
+                        .height(minOf(natural, videoCap))
+                        .then(if (desktopLayoutHole) Modifier else Modifier.background(Color.Black)),
                 ) {
-                    CaptionToggle(player, graph.settings, offTint = Color(0xFFDCDCDC))
-                    ActionIcon(
-                        Icons.Default.Fullscreen,
-                        stringResource(Res.string.cd_fullscreen),
-                        tint = Color(0xFFDCDCDC),
-                        onClick = onFullscreen,
+                    PlayerSurfaceHole(
+                        player,
+                        graph.playerSurface,
+                        current?.displayThumbnailUrl,
+                        Modifier.fillMaxSize(),
+                        settings = graph.settings,
+                    )
+                    VideoOverlayHost(Modifier.fillMaxSize()) {
+                        // No transport overlay here: the player pane below carries it, always visible.
+                        BufferingIndicator(status)
+                        status.error?.let { PlaybackErrorText(graph, it, VideoOverlayNative.showing) }
+                        PlayerCaptionOverlay(graph, player, overlayVisible = VideoOverlayNative.showing)
+                        Row(
+                            Modifier.align(Alignment.BottomEnd).padding(end = 6.dp, bottom = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            CaptionToggle(player, graph.settings, offTint = Color(0xFFDCDCDC))
+                            ActionIcon(
+                                Icons.Default.Fullscreen,
+                                stringResource(Res.string.cd_fullscreen),
+                                tint = Color(0xFFDCDCDC),
+                                onClick = onFullscreen,
+                            )
+                        }
+                    }
+                }
+
+                // The fixed player pane: it never scrolls, so the transport and the artist stay in reach.
+                // Compact, it drops its paddings, sizes and the transport a step, which is the only way
+                // a half-height window fits a picture, a pane and a queue at once.
+                Column(
+                    Modifier.fillMaxWidth().background(DesignColors.Surface),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(
+                            start = 20.dp,
+                            end = 20.dp,
+                            top = if (compact) 8.dp else 18.dp,
+                        ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            current?.displayTitle.orEmpty(),
+                            style = TextStyle(
+                                fontSize = if (compact) 16.sp else 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = DesignColors.InkStrong,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                        // The artist carries the accent: it is a link to the channel, not a caption.
+                        ArtistLine(
+                            current,
+                            status,
+                            TextStyle(
+                                fontSize = if (compact) 14.sp else 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DesignColors.Accent,
+                            ),
+                            Modifier.padding(top = if (compact) 3.dp else 6.dp),
+                        )
+                    }
+                    SeekBar(player, progress, compact = compact)
+                    TransportRow(
+                        coordinator,
+                        status.showsPause(),
+                        playSize = if (compact) 48.dp else 64.dp,
+                        scale = if (compact) 0.88f else 1f,
+                        verticalPadding = if (compact) 6.dp else 14.dp,
+                    )
+                }
+
+                // The queue panel: its own list, so it scrolls without moving the player above. Split,
+                // it fills the room the pane left; dragged up it covers the pane instead.
+                if (!queueExpanded) {
+                    PortraitQueuePane(
+                        coordinator,
+                        queue,
+                        listState,
+                        dragState,
+                        locateCurrent,
+                        expanded = false,
+                        onToggleExpanded = { queueExpanded = true },
+                    )
+                }
+            }
+            // The full queue: the same list over the fixed player layer, which stays composed — and so
+            // keeps its video surface — underneath. It snaps rather than slides: an animated height or
+            // offset wrapped around a LazyColumn would put frames into the list's own scroll path.
+            if (queueExpanded) {
+                Column(Modifier.matchParentSize().background(DesignColors.Surface)) {
+                    PortraitQueuePane(
+                        coordinator,
+                        queue,
+                        listState,
+                        dragState,
+                        locateCurrent,
+                        expanded = true,
+                        onToggleExpanded = { queueExpanded = false },
                     )
                 }
             }
         }
-
-        // The fixed player pane: it never scrolls, so the transport and the artist stay in reach.
-        Column(
-            Modifier.fillMaxWidth().background(DesignColors.Surface),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Column(
-                Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(
-                    current?.displayTitle.orEmpty(),
-                    style = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.Bold, color = DesignColors.InkStrong),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                )
-                // The artist carries the accent: it is a link to the channel, not a caption.
-                ArtistLine(
-                    current,
-                    status,
-                    TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = DesignColors.Accent),
-                    Modifier.padding(top = 6.dp),
-                )
-            }
-            SeekBar(player, progress)
-            TransportRow(coordinator, status.showsPause())
-        }
-
-        // The Up Next pane: its own list, so the queue scrolls without moving the player above.
-        HorizontalDivider(color = DesignColors.Divider)
-        QueueHeader(coordinator, queue.currentIndex, queue.displayTotal, queue.shuffle, queue.loopMode, locateCurrent)
-        HorizontalDivider(color = DesignColors.Divider)
-        val queueMoreFocus = remember { LoadMoreFocus() }
-        QueueMoreSettle(queueMoreFocus, queue)
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).background(DesignColors.Surface).itemList(),
-            overscrollEffect = null,
-        ) {
-            itemsIndexed(queue.items) { index, item ->
-                val current = index == queue.currentIndex
-                QueueRow(coordinator, index, item, current = current, dragState, modifier = queueMoreFocus.item(index))
-            }
-            queue.more?.let { more -> item { QueueMoreRow(player, more, queue.items.size, queueMoreFocus) } }
-        }
     }
 }
+
+/**
+ * The portrait queue panel: the grab handle, the queue's header and its list. It is the same panel at
+ * both sizes — split under the player pane, full over it — so the toggle moves the list rather than
+ * rebuilding it: the scroll position, the reorder drag and the load-more focus are the caller's.
+ */
+@Composable
+private fun ColumnScope.PortraitQueuePane(
+    coordinator: PlaybackCoordinator,
+    queue: QueueState,
+    listState: LazyListState,
+    dragState: ReorderDragState,
+    locateCurrent: (() -> Unit)?,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+) {
+    val player = coordinator.player
+    QueueGrabber(expanded, onToggleExpanded)
+    HorizontalDivider(color = DesignColors.Divider)
+    QueueHeader(coordinator, queue.currentIndex, queue.displayTotal, queue.shuffle, queue.loopMode, locateCurrent)
+    HorizontalDivider(color = DesignColors.Divider)
+    val queueMoreFocus = remember { LoadMoreFocus() }
+    QueueMoreSettle(queueMoreFocus, queue)
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.weight(1f).background(DesignColors.Surface).itemList(),
+        overscrollEffect = null,
+    ) {
+        itemsIndexed(queue.items) { index, item ->
+            val isCurrent = index == queue.currentIndex
+            QueueRow(coordinator, index, item, current = isCurrent, dragState, modifier = queueMoreFocus.item(index))
+        }
+        queue.more?.let { more -> item { QueueMoreRow(player, more, queue.items.size, queueMoreFocus) } }
+    }
+}
+
+/** The queue's drag handle: up opens the full queue, down puts the player back, and a tap does either,
+ *  so a screen reader gets a plain button. Only this row takes the drag; the list below keeps its own. */
+@Composable
+private fun QueueGrabber(expanded: Boolean, onToggleExpanded: () -> Unit) {
+    val threshold = with(LocalDensity.current) { QueueGrabberDragThreshold.toPx() }
+    val label = stringResource(if (expanded) Res.string.cd_collapse_queue else Res.string.cd_expand_queue)
+    Box(
+        Modifier.fillMaxWidth()
+            .background(DesignColors.Surface)
+            .pointerInput(expanded, threshold) {
+                var dragged = 0f
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        val toggles = if (expanded) dragged > threshold else -dragged > threshold
+                        if (toggles) onToggleExpanded()
+                        dragged = 0f
+                    },
+                    onDragCancel = { dragged = 0f },
+                ) { _, dragAmount -> dragged += dragAmount }
+            }
+            .clickable(onClickLabel = label, role = Role.Button, onClick = onToggleExpanded)
+            .padding(vertical = QueueGrabberPadding),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.width(QueueGrabberWidth)
+                .height(QueueGrabberHeight)
+                .clip(CircleShape)
+                .background(DesignColors.OutlineSoft),
+        )
+    }
+}
+
+private val QueueGrabberDragThreshold = 24.dp
+private val QueueGrabberWidth = 36.dp
+private val QueueGrabberHeight = 4.dp
+private val QueueGrabberPadding = 10.dp
 
 /** Landscape split (mockup `.ls`): video left with overlaid controls; the queue pane on the right,
  *  [queuePaneWidth] wide. */
@@ -951,6 +1081,22 @@ private val SideBySideMinWidth = QueuePaneMinWidth * 2
 
 /** Most of a wider-than-tall window's height the stacked video may take, so the list below stays usable. */
 private const val WideStackedVideoShare = 0.6f
+
+/** Below this pane height the portrait layout compacts: split screen and half-height windows leave less
+ *  than a full video, meta block and queue can share. */
+private val PortraitTallMinHeight = 620.dp
+
+/** The compact meta block's height (title, artist, seek bar, transport). The short window's video cap
+ *  subtracts it, so the queue's floor is space the pane cannot spend. */
+private val PortraitCompactPaneHeight = 168.dp
+
+/** Space the queue keeps in a short window: a share of the pane, kept within these bounds. */
+private const val PortraitQueueFloorShare = 0.35f
+private val PortraitQueueFloorMin = 96.dp
+private val PortraitQueueFloorMax = 200.dp
+
+/** The shortest the picture may get before the space is better spent on the queue. */
+private val PortraitShortVideoFloor = 40.dp
 
 /** Pane width from which queue rows take the larger thumb and text. */
 private val QueueLargeRowsFrom = 380.dp
@@ -2069,10 +2215,17 @@ private fun lyricsSearchUrl(item: PlayableItem): String {
 
 /** 3dp track, orange fill, 13dp orange thumb; the m:ss / h:mm:ss labels underneath. */
 @Composable
-private fun SeekBar(player: io.ymusic.player.Player, progress: Progress) {
+private fun SeekBar(player: io.ymusic.player.Player, progress: Progress, compact: Boolean = false) {
     var scrubMs by remember { mutableStateOf<Long?>(null) }
     val labelProgress = scrubMs?.let { progress.copy(positionMs = it) } ?: progress
-    Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 2.dp)) {
+    Column(
+        Modifier.fillMaxWidth().padding(
+            start = 16.dp,
+            end = 16.dp,
+            top = if (compact) 8.dp else 16.dp,
+            bottom = if (compact) 0.dp else 2.dp,
+        ),
+    ) {
         SeekSlider(player, progress, trackColor = DesignColors.OutlineSoft, onScrubMs = { scrubMs = it })
         MediaLtr {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2134,6 +2287,11 @@ internal fun SeekSlider(
             trackColor = trackColor,
             skipFractions = skipFractions,
             modifier = modifier.fillMaxWidth(),
+            // The 2026 YTM scrubber: the track carries the position, no playhead, and it thickens
+            // under a drag. Player and video overlay share this one bar, so they stay identical.
+            trackHeight = SeekTrackHeight,
+            activeTrackHeight = SeekTrackActiveHeight,
+            playhead = false,
             a11y = seekBarA11y(progress),
         )
     }
@@ -2156,6 +2314,12 @@ fun seekBarA11y(progress: Progress): SliderA11y {
 
 private const val SEEK_KEY_STEP_MS = 5_000L
 
+/** The player's scrubber at rest: a rounded bar, a touch thicker than a hairline. */
+private val SeekTrackHeight = 5.dp
+
+/** And while a drag or focus is on it. */
+private val SeekTrackActiveHeight = 10.dp
+
 /** rewind · prev · [play circle] · next · forward. Dark-on-white by default; the video overlay
  *  passes white glyphs on a translucent play circle. */
 @Composable
@@ -2167,10 +2331,11 @@ private fun TransportRow(
     playForeground: Color = DesignColors.OnInk,
     playSize: Dp = 64.dp,
     scale: Float = 1f,
+    verticalPadding: Dp = 14.dp,
 ) {
     val player = coordinator.player
     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        MediaLtr { TransportButtons(player, playing, iconTint, playBackground, playForeground, playSize, scale) }
+        MediaLtr { TransportButtons(player, playing, iconTint, playBackground, playForeground, playSize, scale, verticalPadding) }
     }
 }
 
@@ -2197,6 +2362,7 @@ private fun TransportButtons(
     playForeground: Color,
     playSize: Dp,
     scale: Float,
+    verticalPadding: Dp,
 ) {
     val iconSize = (24.dp * scale).evenPx()
     val hitSize = (40.dp * scale).evenPx()
@@ -2207,7 +2373,7 @@ private fun TransportButtons(
         Modifier
             .widthIn(max = 480.dp * scale)
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = verticalPadding),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
