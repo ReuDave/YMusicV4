@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -302,9 +301,7 @@ fun MiniPlayer(
     val queue by coordinator.player.queue.collectAsStateWithLifecycle()
     val item = queue.currentItem ?: return
 
-    val density = LocalDensity.current
     var colH by remember { mutableIntStateOf(0) }
-    val tileH = with(density) { if (colH > 0) colH.toDp() else 48.dp }
     SwipeDownDismissBox(
         onDismiss = {
             coordinator.player.stop()
@@ -321,7 +318,7 @@ fun MiniPlayer(
                 .clickable(onClick = onExpand),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MiniArtTile(coordinator, item, surface, onExpand, Modifier.height(tileH).aspectRatio(16f / 9f), coverOnly = true)
+            MiniArtTile(coordinator, item, surface, onExpand, Modifier.miniArtSize { colH }, coverOnly = true)
             Column(
                 Modifier.weight(1f)
                     .background(DesignColors.SurfaceDim)
@@ -371,6 +368,23 @@ fun MiniPlayer(
         }
     }
 }
+
+/**
+ * The mini player's art tile: 16:9, as tall as the text column beside it. That column's height is
+ * measured, so the size is resolved while measuring rather than while composing — the tile fills the
+ * row on the first frame instead of showing a default height until the column reports back a frame
+ * later. The column's rows are one line each, so its height cannot depend on the tile's width.
+ */
+private fun Modifier.miniArtSize(columnHeight: () -> Int): Modifier = layout { measurable, constraints ->
+    val tall = columnHeight().takeIf { it > 0 } ?: MiniArtMinHeight.roundToPx()
+    val height = minOf(tall, (constraints.maxWidth * 9f / 16f).roundToInt())
+    val width = (height * 16f / 9f).roundToInt()
+    val placeable = measurable.measure(Constraints.fixed(width, height))
+    layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+}
+
+/** The art tile's height on the first measure pass, before the column beside it has a height. */
+private val MiniArtMinHeight = 48.dp
 
 /** The mini player's picture: the shared video [surface] while one is passed, else the cover. */
 @Composable
