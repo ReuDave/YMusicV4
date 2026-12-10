@@ -129,6 +129,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -143,6 +144,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -743,22 +745,22 @@ private fun PortraitNowPlaying(
         // portrait's worth, and guessing from the window size would only move the overflow around.
         BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
             val natural = videoHeight ?: (maxWidth * 9f / 16f)
+            val room = maxHeight
             val density = LocalDensity.current
             // The pane's own height, measured: the split divides what the pane leaves, and a guessed
             // pane height would put the handle in the wrong place at another font scale.
             var paneHeight by remember { mutableStateOf(0.dp) }
-            val space = (maxHeight - paneHeight).coerceAtLeast(PortraitShortVideoFloor)
             // The queue's floor keeps its rows readable on a short window, so the picture is the side
             // that gives height up — down to PortraitShortVideoFloor. That range is what the handle
-            // moves through, continuously, and the share is where along it the user stopped.
-            val videoBase = minOf(natural, (space - PortraitQueueMinRows).coerceAtLeast(PortraitShortVideoFloor))
-            val video = videoBase - (videoBase - PortraitShortVideoFloor) * queueShare
+            // moves through, continuously, and the share is where along it the user stopped. Only the
+            // handle's range needs the base here; the picture reads it at measure time, see below.
+            val videoBase = splitVideoBase(natural, room, paneHeight)
             Column(Modifier.fillMaxSize()) {
                 // Video surface — the shell's shared container; each engine shows/hides its own picture.
                 // Black: HW overlay letterbox is transparent, so this fill is the bars.
                 Box(
                     Modifier.fillMaxWidth()
-                        .height(video)
+                        .splitVideoHeight(natural, queueShare, room) { paneHeight }
                         .then(if (desktopLayoutHole) Modifier else Modifier.background(Color.Black)),
                 ) {
                     PlayerSurfaceHole(
@@ -839,6 +841,27 @@ private fun PortraitNowPlaying(
             }
         }
     }
+}
+
+/**
+ * The picture's height in the split, resolved while measuring rather than while composing: the pane's
+ * height is measured in this same pass, so reading it here lets the video re-measure before the frame
+ * is drawn. Composed, the first frame would show the picture at its natural height and the pane's
+ * height would only arrive a frame later.
+ */
+private fun Modifier.splitVideoHeight(natural: Dp, share: Float, available: Dp, paneHeight: () -> Dp): Modifier =
+    layout { measurable, constraints ->
+        val base = splitVideoBase(natural, available, paneHeight())
+        val height = (base - (base - PortraitShortVideoFloor) * share).roundToPx()
+        val placeable = measurable.measure(Constraints.fixed(constraints.maxWidth, height))
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
+
+/** The tallest the picture may be in the split: its natural height, or what the pane leaves once the
+ *  queue keeps its [PortraitQueueMinRows], never under [PortraitShortVideoFloor]. */
+private fun splitVideoBase(natural: Dp, available: Dp, paneHeight: Dp): Dp {
+    val space = (available - paneHeight).coerceAtLeast(PortraitShortVideoFloor)
+    return minOf(natural, (space - PortraitQueueMinRows).coerceAtLeast(PortraitShortVideoFloor))
 }
 
 /**
