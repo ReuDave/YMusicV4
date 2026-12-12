@@ -63,7 +63,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.movableContentOf
@@ -284,6 +286,11 @@ internal val LocalSignInResolver = compositionLocalOf<SignInResolver?> { null }
 /** Height of the mini player overlaid on the screens' bottom edge (0 when hidden or docked below them):
  *  scrolling content adds it as bottom padding so its last rows can scroll clear of the bar. */
 internal val LocalMiniPlayerInset = compositionLocalOf { 0.dp }
+
+/** The same inset as the measured pixel height in a [State], for a screen that must not lag a frame: read
+ *  while measuring, the value applies in the pass that measures the bar; read while composing, it lands
+ *  one frame later. Zero when there is no bar, or when the content ends above it. */
+internal val LocalMiniPlayerInsetPx = compositionLocalOf<State<Int>> { mutableIntStateOf(0) }
 
 /**
  * One pushed navigation layer. Each layer OWNS its screen state (loaded feed, scroll position,
@@ -1328,6 +1335,9 @@ private fun AppRoot(
                                         ) {
                                             CompositionLocalProvider(
                                                 LocalMiniPlayerInset provides if (contentEndsAboveMini) 0.dp else miniInset,
+                                                LocalMiniPlayerInsetPx provides remember(miniVisible, contentEndsAboveMini) {
+                                                    derivedStateOf { if (miniVisible && !contentEndsAboveMini) miniHeightPx else 0 }
+                                                },
                                                 LocalNestedBack provides nestedBack,
                                             ) { screens() }
                                         }
