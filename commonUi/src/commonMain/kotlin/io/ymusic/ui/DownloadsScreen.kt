@@ -331,6 +331,7 @@ fun DownloadsScreen(graph: AppGraph, coordinator: PlaybackCoordinator) {
         )
     }
 
+    val miniInsetPx = LocalMiniPlayerInsetPx.current
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             state = gridState,
@@ -424,11 +425,24 @@ fun DownloadsScreen(graph: AppGraph, coordinator: PlaybackCoordinator) {
                 onClick = { if (running) service.pauseAll() else service.resumeAll() },
                 text = { Text(stringResource(if (running) Res.string.downloads_pause_all else Res.string.downloads_resume_all)) },
                 icon = { Icon(if (running) Icons.Filled.Pause else Icons.Filled.PlayArrow, null) },
-                modifier = Modifier.align(Alignment.BottomEnd).padding(bottom = LocalMiniPlayerInset.current).padding(DesignSpacing.Space16)
+                modifier = Modifier.align(Alignment.BottomEnd).miniClearance { miniInsetPx.value }.padding(DesignSpacing.Space16)
                     .focusRing(FloatingActionButtonDefaults.extendedFabShape),
             )
         }
     }
+}
+
+/**
+ * The FAB's clearance over the mini player, read while measuring: the bar's height arrives from a measure
+ * pass, so composing it into `padding(bottom = …)` lifted the FAB one frame after the bar appeared. Same
+ * job as that padding, with the value read late.
+ */
+private fun Modifier.miniClearance(inset: () -> Int): Modifier = layout { measurable, constraints ->
+    val bottom = inset().coerceAtLeast(0)
+    val placeable = measurable.measure(
+        constraints.copy(minHeight = 0, maxHeight = (constraints.maxHeight - bottom).coerceAtLeast(0)),
+    )
+    layout(placeable.width, placeable.height + bottom) { placeable.place(0, 0) }
 }
 
 /** A Retry that a playability [verdict] answers before any re-run: its resolve dialog is up. */
